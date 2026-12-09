@@ -138,7 +138,7 @@ export function EntityDetail() {
     return (
       <div className="text-center py-16 text-gray-500">
         <p>{error || '未找到该实体'}</p>
-        <button onClick={() => navigate('/')} className="btn-secondary mt-4">返回首页</button>
+        <button onClick={() => navigate(-1)} className="btn-secondary mt-4">返回上一页</button>
       </div>
     );
   }

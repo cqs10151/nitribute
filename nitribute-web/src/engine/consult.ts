@@ -17,10 +17,18 @@ export function createConsultState(verifyMode: ConsultState['verifyMode'] = 'off
   };
 }
 
+/** AI 引导阶段的单个追问问题（结构化选框）。 */
+export interface GuideQuestion {
+  id: string;
+  label: string;
+  multi?: boolean;
+  options?: string[];
+}
+
 /** AI 引导阶段解析：{ action: 'ask', questions } 或 { action: 'diagnose', retrieval_terms }。 */
 export interface AiGuideStep {
   action: 'ask' | 'diagnose';
-  questions?: string[];
+  questions?: string[] | GuideQuestion[];
   retrieval_terms?: string[];
 }
 
@@ -54,22 +62,17 @@ export function parseAiGuideStep(text: string): AiGuideStep | null {
   return null;
 }
 
-/** AI 引导追问 prompt：只问当前最缺的 2–3 个鉴别信息（System Prompt 已含十问歌与六经思维）。 */
+/** AI 引导追问 prompt（spec/prompts.json guide_template）：只问最缺的 2–3 个鉴别点。 */
 export function buildAiGuideUserPrompt(symptoms: string, slots: Record<string, SlotValue | undefined>): string {
-  return [
-    `用户描述：${symptoms || '（未提供）'}`,
-    '',
-    '已识别槽位：',
-    formatSlots(slots),
-    '',
-    '请以 JSON 输出（不要输出其他文字）：',
-    '{"action":"ask","questions":["问题1","问题2"]}',
-    '',
-    '规则：',
-    '1. 依据倪师《十问歌》思维，只追问当前最缺的 2–3 个鉴别信息（如汗出情况、口渴喜冷、大便质地、寒热并见与否），已提供的信息绝不重复提问；',
-    '2. 若用户描述已足够辨证，直接输出 {"action":"diagnose","retrieval_terms":["恶寒 无汗","麻黄汤"]}（2–4 个精准中医检索词）；',
-    '3. questions 用温和口语（如“出汗多吗？”），禁止机械背诵式追问。',
-  ].join('\n');
+  const template = getPrompts().guide_template ?? '';
+  return template
+    .replaceAll('{symptoms}', symptoms || '（未提供）')
+    .replaceAll('{slots}', formatSlots(slots));
+}
+
+/** System Prompt（与 verify.ts 共用同一份 spec 契约）。 */
+export function buildSystemPrompt(): string {
+  return getPrompts().system_prompt;
 }
 
 /** AI 最终辨证 prompt：本地真实证据 + 要求同症异方鉴别与自我审视。 */
@@ -163,6 +166,25 @@ export function slotSummary(state: ConsultState): string {
 
 export function formatOfflineReply(state: ConsultState, hits: SearchHit[], query: string): string {
   const lines: string[] = [];
+  // 离线检索方向总结：正则提取命中条文里的 XX汤/散/丸并统计频次
+  const formulaCounts = new Map<string, number>();
+  for (const hit of hits) {
+    const probe = `${hit.heading}\n${hit.text}`;
+    for (const m of probe.matchAll(/([\u4e00-\u9fa5]{2,6}(?:汤|散|丸))主之|宜([\u4e00-\u9fa5]{2,6}(?:汤|散|丸))/g)) {
+      const name = (m[1] || m[2] || '').replace(/[「」『』"']/g, '');
+      if (name) formulaCounts.set(name, (formulaCounts.get(name) ?? 0) + 1);
+    }
+    for (const m of probe.matchAll(/「([^「」]{2,8}(?:汤|散|丸))」/g)) {
+      const name = m[1].replace(/[「」『』"']/g, '');
+      if (name) formulaCounts.set(name, (formulaCounts.get(name) ?? 0) + 1);
+    }
+  }
+  if (formulaCounts.size > 0) {
+    const top = [...formulaCounts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
+      .map(([name, count]) => `${name}（${count}次）`);
+    lines.push(`【离线检索方向总结】高频命中方证方向：${top.join('、')}`);
+    lines.push('');
+  }
   lines.push(`【主诉】${state.chief}`);
   lines.push(`【辨证线索】${slotSummary(state)}（检索词：${query}）`);
   lines.push('【候选条文 / 方证】');

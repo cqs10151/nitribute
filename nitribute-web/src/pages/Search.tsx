@@ -5,6 +5,7 @@ import { unifiedSearch, getEntityCache } from '../engine/router';
 import { getSynonyms } from '../engine/contracts';
 import { buildCitationUrl } from '../engine/citation';
 import { execQuery } from '../services/db';
+import { Markdown } from '../components/Markdown';
 import type { EntityCache, SearchHit } from '../engine/types';
 
 const TYPE_LABELS: Record<string, string> = {
@@ -31,8 +32,30 @@ interface BrowseCategory {
 }
 
 const SIX_JING = ['太阳', '阳明', '少阳', '太阴', '少阴', '厥阴'];
+const ZHIFA_CATEGORIES = [
+  '解表剂', '温里剂', '清热剂', '清热化痰剂', '泻下剂', '和解剂', '化痰剂',
+  '理气剂', '祛湿剂', '祛风剂', '补益剂', '安神剂', '止血剂', '活血化瘀剂',
+  '消食剂', '驱虫剂', '寒热并用剂', '温通开膈剂', '外用剂',
+];
+const TWELVE_JING = ['肺经', '大肠经', '胃经', '脾经', '心经', '小肠经', '膀胱经', '肾经', '心包经', '三焦经', '胆经', '肝经'];
+const BOOK_LABELS: Record<string, string> = { '人纪针灸': '针灸' };
 
-/** 分类浏览：按现有 kb.sqlite3 表字段动态查询分类导航与实体列表。 */
+/** 穴位全称规范聚合：手太阴肺经→肺经、足太阳膀胱经→膀胱经、任脉/督脉/经外奇穴保留。 */
+function canonicalMeridian(full: string): string {
+  if (full.includes('任脉')) return '任脉';
+  if (full.includes('督脉')) return '督脉';
+  if (full.includes('经外奇穴') || full.includes('奇穴')) return '经外奇穴';
+  const m = full.match(/(肺|大肠|胃|脾|心|小肠|膀胱|肾|心包|三焦|胆|肝)经/);
+  return m ? m[1] + '经' : full;
+}
+
+/** 中药归经规范聚合：数据库存 ["肺"] 形态，补「经」后缀。 */
+function canonicalHerbMeridian(raw: string): string {
+  const term = raw.endsWith('经') ? raw : raw + '经';
+  return TWELVE_JING.includes(term) ? term : raw;
+}
+
+/** 分类浏览：按现有 kb.sqlite3 表字段动态查询收敛的分类导航与实体列表。 */
 async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[]; items: BrowseItem[] }> {
   const base = import.meta.env.BASE_URL || '/';
   if (type === 'formula') {
@@ -44,44 +67,48 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
       url: `${base}entity/formula/${encodeURIComponent(r.id)}`,
     }));
     const cats: Record<string, number> = {};
+    // 六经胶囊：meridian 首段合并计数（消除“太阳/膀胱”碎片与两个“太阳”）
     for (const r of rows) {
-      if (r.meridian) cats[r.meridian] = (cats[r.meridian] ?? 0) + 1;
-      if (r.category) cats[`分类:${r.category}`] = (cats[`分类:${r.category}`] ?? 0) + 1;
+      const first = (r.meridian || '').split('/')[0];
+      if (SIX_JING.includes(first)) cats[first] = (cats[first] ?? 0) + 1;
     }
-    const categories = Object.entries(cats).map(([key, count]) => ({
-      key, label: key.startsWith('分类:') ? key.slice(3) : key, count,
-    })).sort((a, b) => {
-      const aSix = SIX_JING.includes(a.key) ? 0 : 1;
-      const bSix = SIX_JING.includes(b.key) ? 0 : 1;
-      return aSix - bSix || b.count - a.count;
-    });
+    for (const r of rows) {
+      if ((r.category || '').startsWith('金匮')) cats['金匮杂病'] = (cats['金匮杂病'] ?? 0) + 1;
+      if (ZHIFA_CATEGORIES.includes(r.category || '')) cats['治法分类'] = (cats['治法分类'] ?? 0) + 1;
+      if (r.category === '倪海厦经验方') cats['倪海厦经验方'] = (cats['倪海厦经验方'] ?? 0) + 1;
+    }
+    const order = ['全部', ...SIX_JING, '金匮杂病', '治法分类', '倪海厦经验方'];
+    const categories = order.filter((key) => key === '全部' || cats[key]).map((key) => ({
+      key, label: key, count: key === '全部' ? items.length : (cats[key] ?? 0),
+    }));
     return { categories, items };
   }
   if (type === 'herb') {
     const rows = await execQuery<{ rowid: number; name: string; meridians: string; category: string }>(
       'SELECT rowid, name, meridians, category FROM herb ORDER BY name',
     );
-    const items = rows.map((r) => {
-      let meridians = '';
-      try { meridians = JSON.parse(r.meridians ?? '[]').join('/'); } catch { /* ignore */ }
-      return {
-        id: String(r.rowid), name: r.name,
-        meta: [meridians, r.category].filter(Boolean).join(' · '),
-        url: `${base}entity/herb/${encodeURIComponent(r.rowid)}`,
-      };
+    const parsed = rows.map((r) => {
+      let meridians: string[] = [];
+      try { meridians = (JSON.parse(r.meridians ?? '[]') as string[]).map(canonicalHerbMeridian); } catch { /* ignore */ }
+      return { rowid: r.rowid, name: r.name, meridians, category: r.category };
     });
+    const items = parsed.map((r) => ({
+      id: String(r.rowid), name: r.name,
+      meta: [...r.meridians, r.category].filter(Boolean).join(' · '),
+      url: `${base}entity/herb/${encodeURIComponent(r.rowid)}`,
+    }));
     const cats: Record<string, number> = {};
-    for (const r of rows) {
-      try {
-        for (const m of JSON.parse(r.meridians ?? '[]') as string[]) {
-          if (m) cats[m] = (cats[m] ?? 0) + 1;
-        }
-      } catch { /* ignore */ }
+    for (const r of parsed) {
+      for (const m of r.meridians) if (TWELVE_JING.includes(m)) cats[m] = (cats[m] ?? 0) + 1;
       if (r.category) cats[`分类:${r.category}`] = (cats[`分类:${r.category}`] ?? 0) + 1;
     }
-    const categories = Object.entries(cats).map(([key, count]) => ({
-      key, label: key.startsWith('分类:') ? key.slice(3) : key, count,
-    })).sort((a, b) => b.count - a.count);
+    const categories = [
+      { key: '全部', label: '全部', count: items.length },
+      ...TWELVE_JING.map((key) => ({ key, label: key, count: cats[key] ?? 0 })).filter((c) => c.count > 0),
+      ...Object.entries(cats).filter(([key]) => key.startsWith('分类:')).map(([key, count]) => ({
+        key, label: key.slice(3), count,
+      })),
+    ];
     return { categories, items };
   }
   if (type === 'acupoint') {
@@ -89,13 +116,21 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
       'SELECT rowid, name, meridian FROM acupoint ORDER BY name',
     );
     const items = rows.map((r) => ({
-      id: String(r.rowid), name: r.name, meta: r.meridian || '',
+      id: String(r.rowid), name: r.name,
+      meta: canonicalMeridian(r.meridian || ''),
       url: `${base}entity/acupoint/${encodeURIComponent(r.rowid)}`,
     }));
     const cats: Record<string, number> = {};
-    for (const r of rows) if (r.meridian) cats[r.meridian] = (cats[r.meridian] ?? 0) + 1;
-    const categories = Object.entries(cats).map(([key, count]) => ({ key, label: key, count }))
-      .sort((a, b) => b.count - a.count);
+    for (const r of rows) {
+      const canonical = canonicalMeridian(r.meridian || '');
+      if (canonical) cats[canonical] = (cats[canonical] ?? 0) + 1;
+    }
+    const categories = [
+      { key: '全部', label: '全部', count: items.length },
+      ...['任脉', '督脉', ...TWELVE_JING, '经外奇穴']
+        .map((key) => ({ key, label: key, count: cats[key] ?? 0 }))
+        .filter((c) => c.count > 0),
+    ];
     return { categories, items };
   }
   if (type === 'tiaowen') {
@@ -103,13 +138,20 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
       'SELECT rowid, no, book, heading, source_path FROM tiaowen ORDER BY book, no',
     );
     const items = rows.map((r) => ({
-      id: String(r.rowid), name: r.heading || `第${r.no}条`, meta: r.book,
-      url: `${base}source/${encodeURIComponent(r.source_path)}`,
+      id: String(r.rowid), name: r.heading || `第${r.no}条`,
+      meta: BOOK_LABELS[r.book] || r.book,
+      // 原文跳转统一查询参数形式（loc 含 / 与 #，路径参数会失配回首页）
+      url: `${base}source?loc=${encodeURIComponent(r.source_path)}`,
     }));
     const cats: Record<string, number> = {};
-    for (const r of rows) if (r.book) cats[r.book] = (cats[r.book] ?? 0) + 1;
-    const categories = Object.entries(cats).map(([key, count]) => ({ key, label: key, count }))
-      .sort((a, b) => b.count - a.count);
+    for (const r of rows) {
+      const label = BOOK_LABELS[r.book] || r.book;
+      cats[label] = (cats[label] ?? 0) + 1;
+    }
+    const categories = [
+      { key: '全部', label: '全部', count: items.length },
+      ...Object.entries(cats).map(([key, count]) => ({ key, label: key, count })),
+    ];
     return { categories, items };
   }
   if (type === 'case') {
@@ -142,7 +184,6 @@ export function Search() {
   // 分类浏览状态（无关键词 + 选定类型时展示分类导航与实体列表）
   const [browse, setBrowse] = useState<{ categories: BrowseCategory[]; items: BrowseItem[] } | null>(null);
   const [activeCategory, setActiveCategory] = useState('全部');
-  const [browseKeyword, setBrowseKeyword] = useState('');
   const [browseLoading, setBrowseLoading] = useState(false);
 
   useEffect(() => {
@@ -175,7 +216,6 @@ export function Search() {
     setTypeFilter(type);
     setSourceFilter(src);
     setActiveCategory('全部');
-    setBrowseKeyword('');
     if (q) {
       setBrowse(null);
       void doSearch(q, type);
@@ -237,9 +277,9 @@ export function Search() {
 
   const browseItems = browse
     ? browse.items.filter((item) => {
-        if (activeCategory !== '全部' && !item.meta.includes(activeCategory) && !item.name.includes(activeCategory)) return false;
-        if (browseKeyword && !item.name.includes(browseKeyword) && !item.meta.includes(browseKeyword)) return false;
-        return true;
+        if (activeCategory === '全部') return true;
+        // 六经/归经等胶囊按 meta 首段匹配；“全部”不过滤
+        return item.meta.includes(activeCategory) || item.name.includes(activeCategory);
       })
     : [];
 
@@ -333,13 +373,6 @@ export function Search() {
               </button>
             ))}
           </div>
-          <input
-            type="text"
-            value={browseKeyword}
-            onChange={e => setBrowseKeyword(e.target.value)}
-            placeholder="在列表中关键词过滤..."
-            className="input px-4 py-2 text-sm"
-          />
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {browseItems.map((item) => (
               <Link
@@ -352,7 +385,17 @@ export function Search() {
               </Link>
             ))}
             {browseItems.length === 0 && (
-              <p className="py-8 text-center text-sm text-gray-500">当前分类下暂无实体，请调整过滤条件。</p>
+              <div className="col-span-full rounded-2xl border border-[#e6e3da] bg-white p-6 text-center">
+                <p className="text-gray-600">当前分类下无此独立条目（可能散见于经典条文与讲稿中）。</p>
+                {activeCategory !== '全部' && (
+                  <button
+                    onClick={() => updateParams(activeCategory, 'all', 'all')}
+                    className="btn-primary mt-3"
+                  >
+                    在全库经典条文与讲稿中搜「{activeCategory}」
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </section>
@@ -427,7 +470,9 @@ function SearchResultCard({ hit, index }: { hit: SearchHit; index: number }) {
             <span className="text-xs text-gray-500 whitespace-nowrap">{hit.source}</span>
           </div>
 
-          <p className="text-gray-600 text-sm line-clamp-3 mb-3">{hit.text}</p>
+          <p className="text-gray-600 text-sm line-clamp-3 mb-3">
+            <Markdown text={hit.text} />
+          </p>
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
             <span className="px-2 py-0.5 bg-gray-100 rounded">溯源: {hit.loc}</span>

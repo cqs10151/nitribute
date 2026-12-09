@@ -98,7 +98,8 @@ export default function App() {
                 <Route path="/search" element={<Search />} />
                 <Route path="/entity/:type/:id" element={<EntityDetail />} />
                 <Route path="/consult" element={<Consult />} />
-                <Route path="/source/:loc" element={<SourceView />} />
+                <Route path="/source" element={<SourceView />} />
+                <Route path="/source/*" element={<SourceView />} />
                 <Route path="/case/:id" element={<CaseDetail />} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

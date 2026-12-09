@@ -33,6 +33,8 @@ const HEAT_TERMS = ['发热', '发烧', '发高烧', '身热'];
 const GENERIC_VALUES: Record<string, { id: string; label: string }> = {
   cold_heat: { id: 'fare_general', label: '发热（未明确恶寒）' },
   thirst: { id: 'kouke_general', label: '口渴（未分冷热）' },
+  // 修复“只说小便”落入 values[0]（大便稀溏）误判：未细分时返回通用阳性态。
+  urine_stool: { id: 'xiaobian_general', label: '二便情况（未细分）' },
 };
 
 interface SlotCandidate {

@@ -1,7 +1,7 @@
 // 问诊回归：只比对 data/eval/consult_cases.json 的逐轮槽位与离线回复硬约束。
 // Python eval.py 将 intent=direct_lookup 的用例排除在咨询分母外，这里同样排除。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { applyUserTurn, buildRetrieveQuery, createConsultState, formatAskReply, formatOfflineReply, requiredSlots } from '../consult';
+import { applyUserTurn, buildRetrieveQuery, buildAiGuideUserPrompt, createConsultState, formatAskReply, formatOfflineReply, requiredSlots } from '../consult';
 import { initIntentRules, loadEntityCache, resetEntityCache, unifiedSearch } from '../router';
 import type { EntityCache } from '../types';
 import { getToxicNotice } from '../guardrails';
@@ -37,6 +37,13 @@ afterAll(() => {
 describe('consult 状态机与 Python eval.py 0-diff（咨询 16/16）', () => {
   it('direct_lookup 用例排除后分母为 16', () => {
     expect(applicable).toHaveLength(16);
+  });
+
+  it('AI 引导 prompt 使用 spec guide_template 注入症状与槽位', () => {
+    const prompt = buildAiGuideUserPrompt('怕冷无汗', { cold_heat: { value_id: 'aishan_wure', label: '恶寒无热', hit_terms: ['怕冷'] } });
+    expect(prompt).toContain('怕冷无汗');
+    expect(prompt).toContain('cold_heat=恶寒无热（aishan_wure）');
+    expect(prompt).toContain('"action":"ask"');
   });
 
   it('空状态必填槽为 chief/cold_heat/sweat，追问带免责声明', () => {

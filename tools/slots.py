@@ -90,6 +90,7 @@ HEAT_TERMS = ["发热", "发烧", "发高烧", "身热"]
 GENERIC_VALUES = {
     "cold_heat": {"id": "fare_general", "label": "发热（未明确恶寒）"},
     "thirst": {"id": "kouke_general", "label": "口渴（未分冷热）"},
+    "urine_stool": {"id": "xiaobian_general", "label": "二便情况（未细分）"},
 }
 
 

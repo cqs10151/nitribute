@@ -56,6 +56,7 @@ export interface HardRule {
 /** AI 自证 Prompt（对应 spec/prompts.json） */
 export interface PromptConfig {
   system_prompt: string;
+  guide_template?: string;
   user_template: string;
   output_schema: object;
   citation_rules: CitationRules;

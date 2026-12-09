@@ -1,7 +1,7 @@
 // 原文直达页面：依据 rowid/loc 展示完整条文上下文（前 2–3 段 + 当前高亮 + 后 2–3 段），
 // 支持「继续加载前文/后文」连贯研读。
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import { useToaster } from '../components/Toaster';
 import { queryOne, execQuery } from '../services/db';
 import { getDisclaimer } from '../engine/contracts';
@@ -24,36 +24,44 @@ const INITIAL_CONTEXT = 3; // 初始展示前/后各 3 段
 const LOAD_STEP = 3;      // 「继续加载」每步追加 3 段
 
 export function SourceView() {
-  const { loc } = useParams<{ loc: string }>();
+  const { loc: locParam } = useParams<{ loc: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { warning, info } = useToaster();
   const [window, setWindow] = useState<ContextWindow | null>(null);
   const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const [beforeCount, setBeforeCount] = useState(INITIAL_CONTEXT);
   const [afterCount, setAfterCount] = useState(INITIAL_CONTEXT);
 
   useEffect(() => {
     let mounted = true;
+    // 优先读查询参数 loc（/source?loc=...）；兼容旧路径参数兑底。
+    const loc = searchParams.get('loc') || (locParam ? decodeURIComponent(locParam) : '');
     if (!loc) {
-      navigate('/');
+      if (mounted) setNotFound(true);
+      setLoading(false);
       return;
     }
 
     (async () => {
       try {
-        const decodedLoc = decodeURIComponent(loc);
         let current = await queryOne<ChunkRow>(
           'SELECT rowid, source, heading, text, loc FROM chunk_base WHERE loc = ?',
-          [decodedLoc],
+          [loc],
         );
         if (!current) {
           current = await queryOne<ChunkRow>(
             'SELECT rowid, source, heading, text, loc FROM chunk_base WHERE loc LIKE ? LIMIT 1',
-            [`%${decodedLoc}%`],
+            [`%${loc}%`],
           );
         }
         if (!mounted) return;
-        if (!current) throw new Error('未找到对应原文位置');
+        if (!current) {
+          // 加载未找到：禁止自动跳首页，展示友好提示与返回按钮。
+          setNotFound(true);
+          return;
+        }
 
         const rowid = Number(current.rowid);
         const source = String(current.source ?? '');
@@ -75,7 +83,7 @@ export function SourceView() {
       } catch (err) {
         if (!mounted) return;
         warning('加载原文失败: ' + (err instanceof Error ? err.message : String(err)));
-        navigate('/');
+        setNotFound(true);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -84,7 +92,7 @@ export function SourceView() {
     return () => {
       mounted = false;
     };
-  }, [loc, navigate, warning]);
+  }, [searchParams, locParam, warning]);
 
   /** 继续加载前文：扩大前文窗口并向更早方向追加。 */
   const loadMoreBefore = async () => {
@@ -131,6 +139,15 @@ export function SourceView() {
       </div>
     );
   }
+  if (notFound) {
+    return (
+      <div className="max-w-4xl mx-auto py-16 text-center">
+        <p className="text-gray-600">未找到该条文（或定位信息不完整）。</p>
+        <p className="mt-1 text-sm text-gray-500">请从检索结果或引用卡片重新进入原文直达。</p>
+        <button onClick={() => navigate(-1)} className="btn-secondary mt-4">返回上一页</button>
+      </div>
+    );
+  }
   if (!window) return null;
 
   const { before, current, after } = window;
@@ -156,7 +173,7 @@ export function SourceView() {
       </div>
 
       <div className="rounded-xl border border-[#e6e3da] bg-white p-3 text-sm text-gray-600">
-        <span className="font-medium">定位：</span>{String(current.loc || loc)}
+        <span className="font-medium">定位：</span>{String(current.loc || '')}
         <span className="ml-3 text-gray-400">前后文阅读：前 {before.length} 段 · 后 {after.length} 段</span>
       </div>
 

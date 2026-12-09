@@ -11,7 +11,7 @@ export interface GuardrailResult {
 
 interface CitationLike extends Citation {}
 
-const DOSAGE_RE = /(?<![0-9.])\d+(?:\.\d+)?\s*(?:g|克|钱|两|分|毫克|mg|ml|毫升)(?![0-9.])/gi;
+const DOSAGE_RE = /(?<![0-9.])(?:\d+(?:\.\d+)?|\d+\s*[~～～至]\s*\d+)\s*(?:g|克|毫克|mg|ml|毫升)(?![0-9.])/gi;
 
 /**
  * 剂量检测只应命中 AI 新生成的剂量数字；调用方传入 citationQuotes/rawQuoteAllowance

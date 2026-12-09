@@ -46,11 +46,13 @@ export function CaseDetail() {
   const [caseDetail, setCaseDetail] = useState<CaseRow | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
     let mounted = true;
     if (!id) {
-      navigate('/');
+      if (mounted) setNotFound(true);
+      setLoading(false);
       return;
     }
 
@@ -63,6 +65,7 @@ export function CaseDetail() {
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : String(err));
+        setNotFound(true);
         warning('加载医案失败: ' + (err instanceof Error ? err.message : String(err)));
       } finally {
         if (mounted) setLoading(false);
@@ -81,11 +84,11 @@ export function CaseDetail() {
       </div>
     );
   }
-  if (!caseDetail) {
+  if (notFound || !caseDetail) {
     return (
       <div className="text-center py-16 text-gray-500">
         <p>{error || '未找到该医案'}</p>
-        <button onClick={() => navigate('/')} className="btn-secondary mt-4">返回首页</button>
+        <button onClick={() => navigate(-1)} className="btn-secondary mt-4">返回上一页</button>
       </div>
     );
   }

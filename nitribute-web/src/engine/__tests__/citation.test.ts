@@ -55,7 +55,7 @@ describe('citation：AI 引用必须经白名单/数据库核验后才可跳转'
   });
 
   it('buildCitationUrl 为不同命中类型生成可溯源路由', () => {
-    expect(buildCitationUrl(hit)).toContain(`/source/${encodeURIComponent(CLAUSE_ID)}`);
+    expect(buildCitationUrl(hit)).toContain(`/source?loc=${encodeURIComponent(CLAUSE_ID)}`);
     expect(buildCitationUrl({ ...hit, type: 'herb', chunk_id: 'herb:附子' })).toBe('/entity/herb/%E9%99%84%E5%AD%90');
     expect(buildCitationUrl({ ...hit, type: 'formula', chunk_id: 'formula:guizhi-tang' })).toBe('/entity/formula/guizhi-tang');
   });

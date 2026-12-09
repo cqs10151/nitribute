@@ -141,12 +141,14 @@ export function buildCitationUrl(hit: Pick<SearchHit, 'type' | 'loc' | 'chunk_id
     case 'case':
       return `${base}case/${encodeURIComponent(chunk_id.split(':')[1] || heading || '')}`;
     case 'tiaowen':
-      return `${base}source/${encodeURIComponent(loc)}`;
+      // loc 含 '/' 与 '#'，禁止作为路径参数（React Router 会失配跳回首页），
+      // 统一改为查询参数形式 /source?loc=...
+      return `${base}source?loc=${encodeURIComponent(loc)}`;
     case 'chunk':
       if (chunk_id.startsWith('formula_oral_hints:') || loc.startsWith('formula_oral_hints:')) {
         return `${base}search?q=${encodeURIComponent(heading || chunk_id)}`;
       }
-      return `${base}source/${encodeURIComponent(loc)}`;
+      return `${base}source?loc=${encodeURIComponent(loc)}`;
     default:
       return `${base}search?q=${encodeURIComponent(loc || heading || chunk_id)}`;
   }

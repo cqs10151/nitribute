@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useToaster } from '../components/Toaster';
+import { Markdown } from '../components/Markdown';
 import {
   createConsultState, applyUserTurn, buildRetrieveQuery,
   formatOfflineReply, formatVerifiedReply, buildAiGuideUserPrompt, buildAiFinalUserPrompt,
-  parseAiGuideStep,
+  parseAiGuideStep, buildSystemPrompt,
+  type GuideQuestion,
 } from '../engine/consult';
 import { unifiedSearch, getEntityCache } from '../engine/router';
 import { loadOralHints } from '../engine/oral_match';
-import { collectDbClauseIds, validateVerifyOutput, buildSystemPrompt, extractJsonFromText } from '../engine/verify';
+import { collectDbClauseIds, validateVerifyOutput, extractJsonFromText } from '../engine/verify';
 import { findToxicMaterials, getToxicNotice, getToxicMaterials as getToxicList } from '../engine/guardrails';
 import { getSlots } from '../engine/contracts';
 import { verifyCitations, buildCitationUrl, type VerifiedCitation } from '../engine/citation';
@@ -24,12 +26,17 @@ interface Message {
   citations?: VerifiedCitation[];
   stateSnapshot?: ConsultState;
   streaming?: boolean;
-  questions?: string[];
+  questions?: string[] | GuideQuestion[];
   canSkip?: boolean;
+  errorText?: string;
+  differential?: string;
+  selfCheck?: string;
 }
 
-/** 离线模式一键点选的常用症状胶囊。 */
-const SYMPTOM_CHIPS = ['怕冷', '发热', '无汗', '有汗', '寒热往来', '口渴', '胸胁苦满', '手脚冰凉'];
+/** 离线模式快捷症状勾选胶囊板（可多选，与自由输入叠加）。 */
+const SYMPTOM_CHIPS = ['恶寒', '发热', '寒热往来', '无汗', '自汗', '口渴', '胸胁苦满', '手足厥冷', '大便异常'];
+
+const MAX_GUIDE_ROUNDS = 2;
 
 /** 聊天气泡展示时剥离重复的长段免责声明（改为输入框上方一条常驻提醒）。 */
 function stripDisclaimer(text: string): string {
@@ -43,7 +50,10 @@ export function Consult() {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [mode, setMode] = useState<'off' | 'ai'>(('off' as const));
+  const [guideRound, setGuideRound] = useState(0);
+  const [selectedChips, setSelectedChips] = useState<string[]>([]);
   const [toxicWarning, setToxicWarning] = useState('');
+  const [guideSelections, setGuideSelections] = useState<Record<string, string[]>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const entityCacheRef = useRef<EntityCache | null>(null);
@@ -75,7 +85,7 @@ export function Consult() {
     setMessages((previous) => previous.map((item, index) => (index === previous.length - 1 ? { ...item, ...patch } : item)));
   };
 
-  /** 判断候选方剂是否确实包含峻烈药材（只对 AI 重点推荐的方查成分，避免召回偶然命中就报警）。 */
+  /** 判断 AI 重点推荐的候选方剂是否确实包含峻烈药材（避免召回偶然命中就报警）。 */
   const candidateFormulasToxic = async (formulaNames: string[]): Promise<string[]> => {
     const toxic = getToxicList();
     const found: string[] = [];
@@ -152,25 +162,28 @@ export function Consult() {
         hits,
         citations: verifiedCitations,
         streaming: false,
+        differential: data.differential,
+        selfCheck: data.self_check,
         stateSnapshot: finalState,
       });
       setState(finalState);
     } catch (err) {
+      // 网络/解析失败：把具体报错原因直接显示在卡片里（不跳转、不丢弃已有信息）。
       const reason = err instanceof Error ? err.message : String(err);
-      const fallback = formatOfflineReply(afterUser, hits, evidenceQuery);
       updateLastMessage({
-        content: `${fallback}\n\n【AI 辨证降级】${reason}`,
-        hits,
         streaming: false,
+        errorText: reason,
+        content: `【AI 辨证失败】${reason}\n\n已退回本地检索结果如下：`,
+        hits,
         stateSnapshot: { ...afterUser, done: true },
       });
       setState({ ...afterUser, done: true });
-      warning('AI 辨证失败，已退回本地检索模式');
+      warning('AI 辨证失败：' + reason);
     }
   };
 
-  /** AI 引导 Step1：用户首句 → AI 识别口语并温和追问最缺的 2–3 个鉴别点（或直接给检索词）。 */
-  const runAiGuide = async (afterUser: ConsultState, userText: string, forceDiagnose = false) => {
+  /** AI 引导 Step1：用户输入 → AI 温和追问最缺的 2–3 个鉴别点（结构化选框）或直接给检索词。 */
+  const runAiGuide = async (afterUser: ConsultState, userText: string) => {
     const config = getLLMConfig();
     if (!hasLLMCredentials(config)) {
       await runOffline(afterUser);
@@ -180,7 +193,7 @@ export function Consult() {
       { role: 'system', content: buildSystemPrompt() },
       { role: 'user', content: buildAiGuideUserPrompt(userText, afterUser.slots) },
     ];
-    appendMessage({ role: 'assistant', content: forceDiagnose ? '正在直接辨证...' : 'AI 正在了解您的症状...', streaming: true });
+    appendMessage({ role: 'assistant', content: 'AI 正在了解您的症状...', streaming: true });
     let streamed = '';
     try {
       const fullText = await streamChatCompletion(config, llmMessages, {
@@ -199,7 +212,8 @@ export function Consult() {
         return;
       }
       if (step.action === 'ask' && step.questions && step.questions.length > 0) {
-        updateLastMessage({ content: `【AI 引导】${step.questions.join(' / ')}`, questions: step.questions, canSkip: true });
+        updateLastMessage({ content: '【AI 引导】请补充以下鉴别信息：', questions: step.questions, canSkip: guideRound + 1 >= MAX_GUIDE_ROUNDS });
+        setGuideSelections({});
         setState(afterUser);
         return;
       }
@@ -207,8 +221,37 @@ export function Consult() {
       await runAiDiagnose(afterUser, terms);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      updateLastMessage({ streaming: false, content: `【AI 引导失败】${reason}\n\n可点击「跳过追问，立即辨证」直接进入本地检索。`, canSkip: true });
+      updateLastMessage({ streaming: false, content: `【AI 引导失败】${reason}`, errorText: reason, canSkip: true });
       warning('AI 引导失败：' + reason);
+    }
+  };
+
+  /** AI 选框追问「确认并继续」：把点选结果拼成完整回答发给 AI（最多 MAX_GUIDE_ROUNDS 轮）。 */
+  const confirmGuideSelections = async (questions: GuideQuestion[]) => {
+    if (loading || state.done) return;
+    const composed = questions
+      .map((q) => {
+        const picked = guideSelections[q.id] ?? [];
+        return picked.length > 0 ? `${q.label}：${picked.join('、')}` : '';
+      })
+      .filter(Boolean)
+      .join('；');
+    appendMessage({ role: 'user', content: composed || '（未补充）' });
+    const afterUser = applyUserTurn(state, composed || '补充信息已足够，请直接辨证');
+    setState(afterUser);
+    setLoading(true);
+    setToxicWarning('');
+    try {
+      if (guideRound + 1 >= MAX_GUIDE_ROUNDS) {
+        // 追问轮数用尽：直接进入辨证（AI 检索词 + 本地 RAG）
+        const terms = [buildRetrieveQuery(afterUser)].filter((t) => t && t !== '不适');
+        await runAiDiagnose(afterUser, terms);
+      } else {
+        setGuideRound((round) => round + 1);
+        await runAiGuide(afterUser, composed || afterUser.chief);
+      }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -225,6 +268,7 @@ export function Consult() {
       if (mode === 'off') {
         await runOffline(afterUser);
       } else {
+        setGuideRound(0);
         await runAiGuide(afterUser, text);
       }
     } finally {
@@ -232,7 +276,7 @@ export function Consult() {
     }
   };
 
-  /** 跳过追问，立即辨证（彻底修复旧版按钮卡在“处理中...”：走本地检索 + AI 自证，任何分支都复位 loading）。 */
+  /** 跳过追问，立即辨证（全分支复位 loading，杜绝卡“处理中...”）。 */
   const skipToDiagnose = async () => {
     if (loading || state.done) return;
     setLoading(true);
@@ -246,30 +290,11 @@ export function Consult() {
     }
   };
 
-  /** 补充线索胶囊：合并状态后重新检索。 */
-  const applySupplement = async (chip: { label: string; slot: string; value: NonNullable<ConsultState['slots'][string]> }) => {
-    if (loading || state.done) return;
-    if (state.slots[chip.slot]?.value_id === chip.value.value_id) return;
-    setLoading(true);
-    setToxicWarning('');
-    const nextState: ConsultState = { ...state, slots: { ...state.slots, [chip.slot]: chip.value } };
-    appendMessage({ role: 'user', content: chip.label });
-    setState(nextState);
-    try {
-      if (mode === 'off') {
-        await runOffline(nextState);
-      } else {
-        const terms = [buildRetrieveQuery(nextState)].filter((t) => t && t !== '不适');
-        await runAiDiagnose(nextState, terms);
-      }
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleRestart = () => {
     setMessages([]);
     setState(createConsultState(mode));
+    setGuideRound(0);
+    setSelectedChips([]);
     setToxicWarning('');
   };
 
@@ -278,15 +303,26 @@ export function Consult() {
     handleRestart();
   };
 
+  const toggleChip = (chip: string) => {
+    setSelectedChips((previous) => (previous.includes(chip) ? previous.filter((c) => c !== chip) : [...previous, chip]));
+  };
+
+  /** 勾选胶囊批量发送（离线模式）。 */
+  const sendChips = async () => {
+    if (selectedChips.length === 0 || loading || state.done) return;
+    await sendText(selectedChips.join('，'));
+    setSelectedChips([]);
+  };
+
   const matchSlots = state.slots ? Object.keys(state.slots).length : 0;
   const totalMatchSlots = getSlots().filter((slot) => slot.match).length;
   const llmConfig = getLLMConfig();
   const onlineReady = hasLLMCredentials(llmConfig);
 
   return (
-    <div className="flex flex-col h-[calc(100vh-200px)] min-h-[500px]">
+    <div className="space-y-6">
       {/* 双模式切换胶囊（去掉令人困惑的三档下拉） */}
-      <div className="mb-4 flex flex-wrap items-center gap-3 p-4 rounded-2xl border border-[#e6e3da] bg-white">
+      <div className="flex flex-wrap items-center gap-3 p-4 rounded-2xl border border-[#e6e3da] bg-white">
         <div className="inline-flex rounded-full border border-[#e5e3da] bg-[#f0efe9] p-1">
           <button
             onClick={() => switchMode('off')}
@@ -311,7 +347,7 @@ export function Consult() {
 
       {/* 已识别症状胶囊标签 */}
       {matchSlots > 0 && (
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-gray-500">已识别：</span>
           {Object.entries(state.slots).map(([key, value]) => (
             <span key={key} className="rounded-full bg-[#eef2e6] px-2.5 py-1 text-xs font-medium text-primary-700">
@@ -322,101 +358,204 @@ export function Consult() {
       )}
 
       {toxicWarning && (
-        <div className="mb-4 p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm" role="alert">
+        <div className="p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm" role="alert">
           {toxicWarning}
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto space-y-4 pb-4" ref={messagesEndRef}>
+      {/* 对话区：全幅自然展开（无固定高度小框框），结论用全宽结构化卡片 */}
+      <div className="space-y-4">
         {messages.length === 0 && (
           <div className="py-12 text-center text-gray-500">
             <p className="text-lg">开始您的问诊</p>
             <p className="mt-1 text-sm">
               {mode === 'off' ? '点选常用症状或直接输入，输出加权排序后的经典条文与候选方证' : '描述您的症状，AI 将按十问歌温和引导并基于真实原文辨证'}
             </p>
-            <div className="mt-4 flex flex-wrap justify-center gap-2">
-              {mode === 'off'
-                ? SYMPTOM_CHIPS.map((q) => (
-                    <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
-                      {q}
-                    </button>
-                  ))
-                : ['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'].map((q) => (
-                    <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
-                      {q}
-                    </button>
-                  ))}
-            </div>
+            {mode === 'off' ? (
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {SYMPTOM_CHIPS.map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => toggleChip(q)}
+                    className={`rounded-full px-4 py-2 text-sm transition-colors ${selectedChips.includes(q) ? 'bg-primary-600 text-white' : 'bg-primary-100 text-primary-700 hover:bg-primary-200'}`}
+                  >
+                    {q}
+                  </button>
+                ))}
+                {selectedChips.length > 0 && (
+                  <button onClick={() => void sendChips()} className="btn-primary py-2">检索勾选症状</button>
+                )}
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'].map((q) => (
+                  <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
         {messages.map((msg, i) => (
-          <div key={i} className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-            <div className={`max-w-[75%] rounded-2xl px-4 py-3 ${msg.role === 'user' ? 'bg-primary-600 text-white rounded-br-sm' : 'bg-gray-100 text-gray-900 rounded-bl-sm'}`}>
-              <p className="whitespace-pre-wrap text-sm">{stripDisclaimer(msg.content)}</p>
-              {msg.streaming && (
-                <span className="inline-block align-middle ml-2 w-4 h-4 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" aria-label="处理中" />
-              )}
-
-              {msg.stateSnapshot?.six_jing && (
-                <div className="mt-2 p-2 rounded bg-primary-50 text-xs">
-                  <div><strong>六经：</strong>{msg.stateSnapshot.six_jing}</div>
-                  <div><strong>八纲：</strong>表里{msg.stateSnapshot.eight_gang?.biao_li} 寒热{msg.stateSnapshot.eight_gang?.han_re} 虚实{msg.stateSnapshot.eight_gang?.xu_shi} 阴阳{msg.stateSnapshot.eight_gang?.yin_yang}</div>
-                  <div><strong>病机：</strong>{msg.stateSnapshot.bingji}</div>
-                  {msg.stateSnapshot.candidate_formulas?.length ? <div><strong>候选方证：</strong>{msg.stateSnapshot.candidate_formulas.join('、')}</div> : null}
-                  <div><strong>置信度：</strong>{Math.round((msg.stateSnapshot.confidence ?? 0) * 100)}%</div>
-                </div>
-              )}
-
-              {msg.citations && msg.citations.length > 0 && (
-                <details className="mt-2">
-                  <summary className="cursor-pointer text-xs text-gray-500">可核验引用 ({msg.citations.length})</summary>
-                  <div className="mt-1 space-y-1 max-h-60 overflow-y-auto">
-                    {msg.citations.map((citation, j) => {
-                      const url = citation.matched_hit ? buildCitationUrl(citation.matched_hit) : null;
-                      return (
-                        <div key={j} className="rounded bg-white/50 p-2 text-xs text-gray-600">
-                          {url ? (
-                            <Link to={url} className="font-medium text-primary-600 hover:underline">
-                              {citation.quote || citation.chunk_id} →
-                            </Link>
-                          ) : (
-                            <span className="text-gray-500">引用未通过核验，不提供跳转：{citation.quote || citation.chunk_id}</span>
-                          )}
-                          <div className="mt-1 text-gray-400">
-                            chunk_id={citation.chunk_id}{citation.clause_id ? ` · clause_id=${citation.clause_id}` : ''}
+          <div key={i} className={msg.role === 'user' ? 'flex justify-end' : 'flex justify-start'}>
+            {msg.role === 'user' ? (
+              <div className="max-w-[80%] rounded-2xl bg-primary-600 text-white rounded-br-sm px-4 py-3">
+                <p className="whitespace-pre-wrap text-sm">{msg.content}</p>
+              </div>
+            ) : (
+              <div className="min-w-0 flex-1 space-y-3">
+                {/* AI 追问选框胶囊 */}
+                {msg.questions && msg.questions.length > 0 && (
+                  <div className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm">
+                    <p className="text-sm text-gray-700 mb-3">{stripDisclaimer(msg.content)}</p>
+                    <div className="space-y-3">
+                      {(msg.questions as GuideQuestion[]).map((q, qIndex) => {
+                        // 偶发纯文本追问：自动降级为纯文本展示
+                        if (typeof q === 'string') {
+                          return <p key={qIndex} className="text-sm text-gray-600">· {q}</p>;
+                        }
+                        const isMulti = q.multi === true;
+                        const picked = guideSelections[q.id] ?? [];
+                        return (
+                          <div key={q.id ?? qIndex} className="space-y-2">
+                            <div className="text-sm font-medium text-gray-900">{q.label}</div>
+                            <div className="flex flex-wrap gap-2">
+                              {(q.options ?? []).map((option) => {
+                                const active = picked.includes(option);
+                                return (
+                                  <button
+                                    key={option}
+                                    onClick={() =>
+                                      setGuideSelections((previous) => ({
+                                        ...previous,
+                                        [q.id ?? qIndex]: isMulti
+                                          ? (active ? picked.filter((p) => p !== option) : [...picked, option])
+                                          : [option],
+                                      }))
+                                    }
+                                    className={`rounded-full px-3 py-1.5 text-sm transition-colors ${active ? 'bg-primary-600 text-white' : 'bg-[#f0efe9] text-gray-700 hover:bg-primary-100'}`}
+                                  >
+                                    {option}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
+                    <div className="mt-3">
+                      <button
+                        onClick={() => {
+                          const questions = (msg.questions as GuideQuestion[]).filter((q) => typeof q !== 'string');
+                          void confirmGuideSelections(questions);
+                        }}
+                        className="btn-primary"
+                      >
+                        确认并继续
+                      </button>
+                      {msg.canSkip && (
+                        <button
+                          onClick={() => void skipToDiagnose()}
+                          className="ml-2 rounded-full border border-primary-300 bg-primary-50 px-3 py-2 text-sm font-medium text-primary-700 transition-colors hover:bg-primary-100"
+                        >
+                          跳过追问，立即辨证
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </details>
-              )}
+                )}
 
-              {msg.hits && msg.hits.length > 0 && (
-                <details className="mt-2">
-                  <summary className="cursor-pointer text-xs text-gray-500">展开检索证据 ({msg.hits.length} 条)</summary>
-                  <div className="mt-1 space-y-1 max-h-60 overflow-y-auto">
-                    {msg.hits.slice(0, 5).map((hit, j) => (
-                      <div key={j} className="rounded bg-white/50 p-2 text-xs text-gray-600">
-                        <span className="font-medium">{hit.source}</span> · {hit.heading}{' '}
-                        <Link to={buildCitationUrl(hit)} className="text-primary-600 hover:underline">溯源</Link>
+                {/* 普通回复：Markdown 全幅渲染（不再塞进 75% 窄气泡） */}
+                {(!msg.questions || msg.questions.length === 0) && (
+                  <div className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm">
+                    {msg.errorText && (
+                      <div className="mb-2 rounded-lg border border-red-200 bg-red-50 p-2 text-xs text-red-700">
+                        AI 调用失败：{msg.errorText}
                       </div>
-                    ))}
+                    )}
+                    <Markdown text={stripDisclaimer(msg.content)} />
                   </div>
-                </details>
-              )}
+                )}
 
-              {/* AI 引导追问后：跳过按钮 */}
-              {msg.canSkip && !state.done && (
-                <button
-                  onClick={() => void skipToDiagnose()}
-                  className="mt-3 rounded-full border border-primary-300 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-700 transition-colors hover:bg-primary-100"
-                >
-                  跳过追问，立即辨证
-                </button>
-              )}
-            </div>
+                {/* 全宽结构化结果区：定位卡 → 同症异方对比 → 禁忌边界 → 可点击原文证据 */}
+                {msg.stateSnapshot?.six_jing && (
+                  <div className="space-y-3">
+                    <div className="rounded-2xl border border-primary-200 bg-primary-50 p-4">
+                      <div className="text-sm font-semibold text-primary-800 mb-2">辨证定位</div>
+                      <div className="text-sm text-gray-800">
+                        六经：<strong>{msg.stateSnapshot.six_jing}</strong>　·　
+                        表里={msg.stateSnapshot.eight_gang?.biao_li} 寒热={msg.stateSnapshot.eight_gang?.han_re} 虚实={msg.stateSnapshot.eight_gang?.xu_shi} 阴阳={msg.stateSnapshot.eight_gang?.yin_yang}
+                      </div>
+                      <div className="mt-1 text-sm text-gray-700">病机：{msg.stateSnapshot.bingji || '未定'}</div>
+                      {msg.stateSnapshot.candidate_formulas?.length ? (
+                        <div className="mt-1 text-sm text-gray-700">
+                          候选方证：<strong>{msg.stateSnapshot.candidate_formulas.join('、')}</strong>
+                        </div>
+                      ) : null}
+                      <div className="mt-1 text-xs text-gray-500">置信度：{Math.round((msg.stateSnapshot.confidence ?? 0) * 100)}%</div>
+                    </div>
+
+                    {/* 同症异方对比鉴别 */}
+                    {msg.differential ? (
+                      <div className="rounded-2xl border border-[#e6e3da] bg-white p-4">
+                        <div className="text-sm font-semibold text-gray-900 mb-1">同症异方对比鉴别</div>
+                        <Markdown text={msg.differential} />
+                      </div>
+                    ) : null}
+
+                    {/* 禁忌与自检边界 */}
+                    {msg.selfCheck ? (
+                      <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                        <div className="text-sm font-semibold text-amber-800 mb-1">禁忌与自检边界</div>
+                        <Markdown text={msg.selfCheck} />
+                      </div>
+                    ) : null}
+
+                    {/* 可点击原文证据卡 */}
+                    {msg.hits && msg.hits.length > 0 && (
+                      <div className="rounded-2xl border border-[#e6e3da] bg-white p-4">
+                        <div className="text-sm font-semibold text-gray-900 mb-2">可点击原文证据</div>
+                        <div className="space-y-2">
+                          {msg.hits.slice(0, 5).map((hit, j) => (
+                            <Link
+                              key={hit.chunk_id || j}
+                              to={buildCitationUrl(hit)}
+                              className="block rounded-xl border border-[#eef2e6] bg-[#f8f7f2] p-3 transition-colors hover:border-primary-200"
+                            >
+                              <div className="text-xs text-gray-500">
+                                {hit.source} · {hit.heading}
+                              </div>
+                              <div className="mt-1 text-sm text-gray-700 line-clamp-2">{String(hit.text || '').slice(0, 120)}</div>
+                            </Link>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {msg.citations && msg.citations.length > 0 && (
+                      <details className="rounded-2xl border border-[#e6e3da] bg-white p-4">
+                        <summary className="cursor-pointer text-sm font-semibold text-gray-900">
+                          可核验引用 ({msg.citations.length})
+                        </summary>
+                        <div className="mt-2 space-y-1 text-xs text-gray-600">
+                          {msg.citations.filter((citation) => citation.verified).map((citation, j) => (
+                            <div key={j} className="rounded bg-white/50 p-2">
+                              {citation.quote || citation.chunk_id}
+                              <div className="mt-1 text-gray-400">
+                                chunk_id={citation.chunk_id}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ))}
         <div ref={messagesEndRef} />
@@ -438,7 +577,7 @@ export function Consult() {
                 void sendText(input);
               }
             }}
-            placeholder={state.done ? '问诊已结束，点击「重新问诊」开始新咨询' : '描述症状（Enter 发送，Shift+Enter 换行）...'}
+            placeholder={state.done ? '问诊已结束，点击「重新问诊」开始新咨询' : '补充症状（如“小便黄”“手脚凉”），Enter 发送'}
             disabled={loading || state.done}
             rows={1}
             className="input resize-none min-h-[48px] max-h-40"
