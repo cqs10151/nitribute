@@ -10,17 +10,21 @@ SLOTS = [
     {"key": "cold_heat",   "name": "寒热", "required": True,  "match": True,
      "ask": "怕冷还是怕热？有没有发烧？一阵冷一阵热吗？",
      "values": [
+         # 注意："发烧"/"发高烧"是热象词，绝不能留在恶寒无热枚举里；
+         # 寒热同句并见时由 match_slot 合并判定为 aishan_fare（hit_terms 保留全部命中词）。
          {"id": "aishan_wure",   "label": "恶寒无热",
-          "match_terms": ["恶寒", "畏寒", "怕冷", "怕风", "发高烧", "发烧"], "query_terms": ["恶寒", "无热"]},
+          "match_terms": ["恶寒", "畏寒", "怕冷", "怕风", "发冷"], "query_terms": ["恶寒", "无热"]},
          {"id": "aishan_fare",   "label": "恶寒发热并见",
           "match_terms": ["恶寒发热", "寒热并见", "发热恶寒"], "query_terms": ["恶寒", "发热"]},
          {"id": "danre_buhan",   "label": "但热不寒",
           "match_terms": ["但热不寒", "发热不恶寒", "只发热不怕冷", "不怕冷", "发烧不怕冷"], "query_terms": ["发热", "不寒"]},
          {"id": "hanre_wanglai", "label": "寒热往来",
           "match_terms": ["寒热往来", "一阵冷一阵热", "壮热寒战"], "query_terms": ["往来寒热", "胸胁苦满"]},
+         {"id": "fare_general", "label": "发热（未明确恶寒）",
+          "match_terms": [], "query_terms": ["发热"]},
      ],
      "neg_phrases": ["不恶寒", "不怕冷", "不发热", "无热", "不寒热"],
-     "pos_phrases": ["恶寒", "发热", "身热", "畏寒", "怕冷", "怕风", "发烧", "发冷"],
+     "pos_phrases": ["恶寒", "发热", "身热", "畏寒", "怕冷", "怕风", "发烧", "发高烧", "发冷"],
      "oral_triggers": ["怕冷", "怕风", "发烧", "发冷", "身热", "畏寒", "一阵冷一阵热"]},
     {"key": "sweat",       "name": "汗",   "required": True,  "match": True,
      "ask": "有出汗吗？白天动一动就出，还是晚上睡着才出？",
@@ -38,6 +42,8 @@ SLOTS = [
          {"id": "xihengleng",   "label": "喜冷饮",      "match_terms": ["喜冷饮", "喜冰水", "想喝冷水", "口渴想喝冷水", "喜喝冰水"], "query_terms": ["冷水"]},
          {"id": "xihengre",     "label": "喜热饮",      "match_terms": ["喜热饮", "想喝热水", "喜温饮"], "query_terms": ["热水"]},
          {"id": "shuibu buran", "label": "漱水不欲咽", "match_terms": ["漱水不欲咽", "漱水不吞", "口干欲漱", "不欲饮", "口渴不欲饮"], "query_terms": ["漱水", "欲咽"]},
+         {"id": "kouke_general", "label": "口渴（未分冷热）",
+          "match_terms": [], "query_terms": ["口渴"]},
      ],
      "neg_phrases": ["不渴", "口不渴", "不想喝水", "不喝水"],
      "pos_phrases": ["口渴", "消渴", "欲饮水", "口干", "想喝水", "渴"],
@@ -76,6 +82,17 @@ def _neg_prefix_head(text: str, idx: int, win: int = 4) -> bool:
     return any(head.endswith(n) for n in NEG_PREFIX)
 
 
+# 寒热并见合并判定词表（match_slot 专用）：同一句同时命中寒/热 → aishan_fare
+COLD_TERMS = ["恶寒", "畏寒", "怕冷", "怕风", "发冷"]
+HEAT_TERMS = ["发热", "发烧", "发高烧", "身热"]
+
+# 仅命中通用肯定词（未命中具体子枚举）时的通用阳性态，禁止落入 values[0]
+GENERIC_VALUES = {
+    "cold_heat": {"id": "fare_general", "label": "发热（未明确恶寒）"},
+    "thirst": {"id": "kouke_general", "label": "口渴（未分冷热）"},
+}
+
+
 def _mask_neg_phrases(text: str, slot: dict) -> str:
     """把本槽位否定短语按长度优先掩码为等长空格，防止肯定子词误命中。"""
     out = text
@@ -93,9 +110,9 @@ def _is_explicit_negative_value(slot: dict, term: str) -> bool:
 
 def match_slot(text: str, key: str):
     """
-    单槽位匹配 v3。
-    算法：收集所有候选匹配词 → 按长度降序取最长 → 检查该词前是否有否定前缀 →
-    若命中 values 中的某值，直接返回该值；否则兜底映射到首个 value。
+    单槽位匹配 v4。
+    算法：阴性枚举优先 → 否定短语掩码 → 寒热并见合并判定 → 最长具体枚举 →
+    仅通用肯定词命中时返回通用阳性态（禁止落入 values[0]）。
     返回：{"value_id": str, "label": str, "hit_terms": [str]} 或 None
     """
     t = (text or "").strip()
@@ -118,26 +135,43 @@ def match_slot(text: str, key: str):
 
     # 2) 先掩码本槽位否定短语，再在剩余文本中收集肯定候选
     masked = _mask_neg_phrases(t, slot)
-    candidates = []
+    value_hits = []   # (term, len, val)
+    phrase_hits = []  # (term, len)
     for val in slot.get("values", []):
         for term in val.get("match_terms", []):
             if term and term in masked:
-                candidates.append((term, len(term), "value", val))
+                value_hits.append((term, len(term), val))
     for kw in slot.get("pos_phrases", []) + slot.get("oral_triggers", []):
         if kw in masked:
-            candidates.append((kw, len(kw), "phrase", None))
+            phrase_hits.append((kw, len(kw)))
 
-    if not candidates:
-        return None
+    # 3) 寒热并见合并：同一句同时命中寒（恶寒/怕冷/怕风/发冷）与热（发热/发烧/身热）
+    #    → 恶寒发热并见，hit_terms 保留全部命中词（不再只留 1 个）。
+    if key == "cold_heat" and value_hits:
+        cold_hit = [term for term in COLD_TERMS
+                    if term in masked and not _neg_prefix_head(masked, masked.find(term))]
+        heat_hit = [term for term in HEAT_TERMS
+                    if term in masked and not _neg_prefix_head(masked, masked.find(term))]
+        if cold_hit and heat_hit:
+            fare = next((v for v in slot["values"] if v["id"] == "aishan_fare"), None)
+            if fare:
+                return {"value_id": "aishan_fare", "label": fare["label"],
+                        "hit_terms": cold_hit + heat_hit}
 
-    # 3) 按匹配词长度降序，优先取最长匹配（"没有汗"优先于单字"汗"）
-    candidates.sort(key=lambda x: -x[1])
-    for term, _, ctype, val in candidates:
-        idx = masked.find(term)
-        if _neg_prefix_head(masked, idx):
+    # 4) 具体枚举值命中：按匹配词长度降序，跳过仍处于局部否定作用域内的候选
+    for term, _, val in sorted(value_hits, key=lambda x: -x[1]):
+        if _neg_prefix_head(masked, masked.find(term)):
             continue
-        if ctype == "value" and val is not None:
-            return {"value_id": val["id"], "label": val["label"], "hit_terms": [term]}
+        return {"value_id": val["id"], "label": val["label"], "hit_terms": [term]}
+
+    # 5) 仅命中通用肯定词（如只说"口渴"/"身热"，未命中具体子枚举）→ 通用阳性态，
+    #    不得落入 values[0]（不渴/恶寒无热 等错误兜底）。
+    for term, _ in sorted(phrase_hits, key=lambda x: -x[1]):
+        if _neg_prefix_head(masked, masked.find(term)):
+            continue
+        generic = GENERIC_VALUES.get(key)
+        if generic:
+            return {"value_id": generic["id"], "label": generic["label"], "hit_terms": [term]}
         val0 = slot["values"][0] if slot.get("values") else None
         return {"value_id": val0["id"] if val0 else key,
                 "label": val0["label"] if val0 else term,
@@ -201,12 +235,16 @@ if __name__ == "__main__":
         "怕冷无汗头痛",
         "口不渴，小便正常",
         "恶寒发热并见，胸胁苦满",
+        "怕冷发烧，无汗",          # 寒热并见合并
         "但热不寒，不恶寒",
         "寒热往来，一阵冷一阵热",
         "手脚冰凉，没有汗",
         "很怕冷，想蜷着",
         "喜冷饮，口渴想喝冰水",
         "漱水不欲咽",
+        "身热",                    # 仅热象 → 通用阳性态
+        "口渴",                    # 仅通用肯定词 → 口渴（未分冷热）
+        "发高烧，没有汗",          # 仅热象（不再误判恶寒无热）
     ]
     for t in tests:
         state = {}

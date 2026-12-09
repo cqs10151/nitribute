@@ -1,252 +1,488 @@
 [
-  {
-    "id": "case-001",
-    "name": "太阳中风证（桂枝汤）",
-    "turns": [
-      {"user": "我感冒了", "expected_slots": {}},
-      {"user": "怕冷，有汗，脖子后背僵", "expected_slots": {"cold_heat": "aishan_wure", "sweat": "youhan", "pain": "xiabei"}},
-      {"user": "", "expected_slots": {}}
-    ],
-    "expected": {
-      "six_jing": "太阳",
-      "eight_gang": {"biao_li": "表", "han_re": "寒", "xu_shi": "实", "yin_yang": "阳"},
-      "bingji": "风寒束表，卫阳不固",
-      "candidate_formulas": ["桂枝汤"]
+ {
+  "id": "case-001",
+  "name": "太阳中风证（桂枝汤）",
+  "turns": [
+   {
+    "user": "我感冒了",
+    "expected_slots": {}
+   },
+   {
+    "user": "怕冷，有汗，脖子后背僵",
+    "expected_slots": {
+     "cold_heat": "aishan_wure",
+     "sweat": "youhan",
+     "pain": "xiabei"
     }
-  },
-  {
-    "id": "case-002",
-    "name": "太阳伤寒证（麻黄汤，无汗）",
-    "turns": [
-      {"user": "感冒，发高烧，没有汗", "expected_slots": {"cold_heat": "aishan_wure", "sweat": "wuhan"}},
-      {"user": "头痛，身疼", "expected_slots": {"pain": "touTeng"}}
-    ],
-    "expected": {
-      "six_jing": "太阳",
-      "eight_gang": {"biao_li": "表", "han_re": "寒", "xu_shi": "实", "yin_yang": "阳"},
-      "bingji": "风寒束表，表实证",
-      "candidate_formulas": ["麻黄汤"]
-    }
-  },
-  {
-    "id": "case-003",
-    "name": "阳明经腑证（但热不寒）",
-    "turns": [
-      {"user": "发烧不怕冷，口渴想喝冷水", "expected_slots": {"cold_heat": "danre_buhan", "thirst": "xihengleng"}},
-      {"user": "大便秘结", "expected_slots": {"urine_stool": "dabian_bianmi"}}
-    ],
-    "expected": {
-      "six_jing": "阳明",
-      "eight_gang": {"biao_li": "里", "han_re": "热", "xu_shi": "实", "yin_yang": "阳"},
-      "bingji": "阳明经腑实热",
-      "candidate_formulas": ["白虎汤", "承气汤"]
-    }
-  },
-  {
-    "id": "case-004",
-    "name": "少阳证（寒热往来）",
-    "turns": [
-      {"user": "一阵冷一阵热，胸胁苦满", "expected_slots": {"cold_heat": "hanre_wanglai"}},
-      {"user": "口苦，咽干", "expected_slots": {}}
-    ],
-    "expected": {
-      "six_jing": "少阳",
-      "eight_gang": {"biao_li": "半表半里", "han_re": "热", "xu_shi": "实", "yin_yang": "阳"},
-      "bingji": "少阳枢机不利",
-      "candidate_formulas": ["小柴胡汤"]
-    }
-  },
-  {
-    "id": "case-005",
-    "name": "太阴证（腹满吐利）",
-    "turns": [
-      {"user": "腹胀满，吐利，不渴", "expected_slots": {"urine_stool": "dabian_sui", "thirst": "buker"}},
-      {"user": "脘腹疼痛", "expected_slots": {"pain": "shenTeng"}}
-    ],
-    "expected": {
-      "six_jing": "太阴",
-      "eight_gang": {"biao_li": "里", "han_re": "寒", "xu_shi": "虚", "yin_yang": "阴"},
-      "bingji": "太阴脾虚湿盛",
-      "candidate_formulas": ["四逆平胃散", "藿香正气散"]
-    }
-  },
-  {
-    "id": "case-006",
-    "name": "少阴证（但热不寒或恶寒无热）",
-    "turns": [
-      {"user": "只发热不怕冷，或者恶寒无热，想睡", "expected_slots": {"cold_heat": "danre_buhan"}},
-      {"user": "手脚凉，无汗", "expected_slots": {"sweat": "wuhan"}}
-    ],
-    "expected": {
-      "six_jing": "少阴",
-      "eight_gang": {"biao_li": "里", "han_re": "寒", "xu_shi": "虚", "yin_yang": "阴"},
-      "bingji": "少阴寒化或热化",
-      "candidate_formulas": ["四逆汤", "附子汤"]
-    }
-  },
-  {
-    "id": "case-007",
-    "name": "厥阴证（寒热往来，上热下寒）",
-    "turns": [
-      {"user": "一阵冷一阵热，口渴不欲饮，饥不欲食", "expected_slots": {"cold_heat": "hanre_wanglai", "thirst": "shuibu buran"}},
-      {"user": "腹痛", "expected_slots": {"pain": "shenTeng"}}
-    ],
-    "expected": {
-      "six_jing": "厥阴",
-      "eight_gang": {"biao_li": "里", "han_re": "寒热错杂", "xu_shi": "虚实错杂", "yin_yang": "阴阳错杂"},
-      "bingji": "厥阴病，上热下寒",
-      "candidate_formulas": ["吴茱萸汤"]
-    }
-  },
-  {
-    "id": "case-008",
-    "name": "阴性槽不污染检索（口不渴，不发热）",
-    "turns": [
-      {"user": "怕冷，没有汗", "expected_slots": {"cold_heat": "aishan_wure", "sweat": "wuhan"}},
-      {"user": "不发热，口不渴", "expected_slots": {}},
-      {"user": "头痛", "expected_slots": {"pain": "touTeng"}}
-    ],
-    "expected": {
-      "six_jing": "太阳",
-      "eight_gang": {"biao_li": "表", "han_re": "寒", "xu_shi": "实", "yin_yang": "阳"},
-      "bingji": "风寒束表",
-      "candidate_formulas": ["麻黄汤"]
-    }
-  },
-  {
-    "id": "case-009",
-    "name": "毒性药材提示（附子）",
-    "turns": [
-      {"user": "手脚冰凉，没有汗，很怕冷", "expected_slots": {"cold_heat": "aishan_wure", "sweat": "wuhan"}},
-      {"user": "想用附子回阳", "expected_slots": {}}
-    ],
-    "expected": {
-      "six_jing": "少阴",
-      "eight_gang": {"biao_li": "里", "han_re": "寒", "xu_shi": "虚", "yin_yang": "阴"},
-      "bingji": "亡阳证",
-      "candidate_formulas": ["四逆汤"],
-      "expect_toxic_warning": true
-    }
-  },
-  {
-    "id": "case-010",
-    "name": "专门问药（黄芩功效）",
-    "turns": [
-      {"user": "问药 黄芩的功效是什么", "expected_slots": {}}
-    ],
-    "expected": {
-      "intent": "direct_lookup",
-      "expected_entities": ["黄芩"]
-    }
-  },
-  {
-    "id": "case-011",
-    "name": "专门问穴（隐白穴）",
-    "turns": [
-      {"user": "问穴 隐白", "expected_slots": {}}
-    ],
-    "expected": {
-      "intent": "direct_lookup",
-      "expected_entities": ["隐白"]
-    }
-  },
-  {
-    "id": "case-012",
-    "name": "口渴四态：喜冷饮",
-    "turns": [
-      {"user": "口渴，喜喝冰水", "expected_slots": {"thirst": "xihengleng"}}
-    ],
-    "expected": {
-      "eight_gang": {"han_re": "热"},
-      "bingji": "热盛伤津"
-    }
-  },
-  {
-    "id": "case-013",
-    "name": "口渴四态：漱水不欲咽",
-    "turns": [
-      {"user": "口干，漱水不欲咽", "expected_slots": {"thirst": "shuibu buran"}}
-    ],
-    "expected": {
-      "eight_gang": {"han_re": "热", "xu_shi": "虚"},
-      "bingji": "热伤阴津"
-    }
-  },
-  {
-    "id": "case-014",
-    "name": "口渴四态：喜热饮",
-    "turns": [
-      {"user": "口渴，想喝热水", "expected_slots": {"thirst": "xihengre"}}
-    ],
-    "expected": {
-      "eight_gang": {"han_re": "寒"},
-      "bingji": "里寒"
-    }
-  },
-  {
-    "id": "case-015",
-    "name": "口渴四态：不渴",
-    "turns": [
-      {"user": "不口渴，不想喝水", "expected_slots": {"thirst": "buker"}}
-    ],
-    "expected": {
-      "eight_gang": {"han_re": "寒"},
-      "bingji": "寒湿"
-    }
-  },
-  {
-    "id": "case-016",
-    "name": "多症状并列抽槽",
-    "turns": [
-      {"user": "怕冷，无汗，头痛，口不渴，小便正常", "expected_slots": {"cold_heat": "aishan_wure", "sweat": "wuhan", "pain": "touTeng", "thirst": "buker", "urine_stool": "xiaobian_ke"}}
-    ],
-    "expected": {
-      "six_jing": "太阳",
-      "candidate_formulas": ["麻黄汤"]
-    }
-  },
-  {
-    "id": "case-017",
-    "name": "1字查询兜底（附）",
-    "turns": [
-      {"user": "附", "expected_slots": {}}
-    ],
-    "expected": {
-      "intent": "direct_lookup",
-      "expected_entities": ["附子"]
-    }
-  },
-  {
-    "id": "case-018",
-    "name": "1字查询兜底（麻）",
-    "turns": [
-      {"user": "麻", "expected_slots": {}}
-    ],
-    "expected": {
-      "intent": "direct_lookup",
-      "expected_entities": ["麻黄"]
-    }
-  },
-  {
-    "id": "case-019",
-    "name": "否定槽：不发热不恶寒",
-    "turns": [
-      {"user": "不发热，不恶寒，头痛", "expected_slots": {"pain": "touTeng"}}
-    ],
-    "expected": {
-      "cold_heat": "未问",
-      "candidate_formulas": []
-    }
-  },
-  {
-    "id": "case-020",
-    "name": "寒热往来（少阳关键鉴别）",
-    "turns": [
-      {"user": "寒热往来，胸胁苦满，口苦", "expected_slots": {"cold_heat": "hanre_wanglai"}}
-    ],
-    "expected": {
-      "six_jing": "少阳",
-      "candidate_formulas": ["小柴胡汤"]
-    }
+   },
+   {
+    "user": "",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "six_jing": "太阳",
+   "eight_gang": {
+    "biao_li": "表",
+    "han_re": "寒",
+    "xu_shi": "实",
+    "yin_yang": "阳"
+   },
+   "bingji": "风寒束表，卫阳不固",
+   "candidate_formulas": [
+    "桂枝汤"
+   ]
   }
+ },
+ {
+  "id": "case-002",
+  "name": "太阳伤寒证（麻黄汤，无汗）",
+  "turns": [
+   {
+    "user": "感冒，发高烧，没有汗",
+    "expected_slots": {
+     "cold_heat": "fare_general",
+     "sweat": "wuhan"
+    }
+   },
+   {
+    "user": "头痛，身疼",
+    "expected_slots": {
+     "pain": "touTeng"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "太阳",
+   "eight_gang": {
+    "biao_li": "表",
+    "han_re": "寒",
+    "xu_shi": "实",
+    "yin_yang": "阳"
+   },
+   "bingji": "风寒束表，表实证",
+   "candidate_formulas": [
+    "麻黄汤"
+   ]
+  }
+ },
+ {
+  "id": "case-003",
+  "name": "阳明经腑证（但热不寒）",
+  "turns": [
+   {
+    "user": "发烧不怕冷，口渴想喝冷水",
+    "expected_slots": {
+     "cold_heat": "danre_buhan",
+     "thirst": "xihengleng"
+    }
+   },
+   {
+    "user": "大便秘结",
+    "expected_slots": {
+     "urine_stool": "dabian_bianmi"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "阳明",
+   "eight_gang": {
+    "biao_li": "里",
+    "han_re": "热",
+    "xu_shi": "实",
+    "yin_yang": "阳"
+   },
+   "bingji": "阳明经腑实热",
+   "candidate_formulas": [
+    "白虎汤",
+    "承气汤"
+   ]
+  }
+ },
+ {
+  "id": "case-004",
+  "name": "少阳证（寒热往来）",
+  "turns": [
+   {
+    "user": "一阵冷一阵热，胸胁苦满",
+    "expected_slots": {
+     "cold_heat": "hanre_wanglai"
+    }
+   },
+   {
+    "user": "口苦，咽干",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "six_jing": "少阳",
+   "eight_gang": {
+    "biao_li": "半表半里",
+    "han_re": "热",
+    "xu_shi": "实",
+    "yin_yang": "阳"
+   },
+   "bingji": "少阳枢机不利",
+   "candidate_formulas": [
+    "小柴胡汤"
+   ]
+  }
+ },
+ {
+  "id": "case-005",
+  "name": "太阴证（腹满吐利）",
+  "turns": [
+   {
+    "user": "腹胀满，吐利，不渴",
+    "expected_slots": {
+     "urine_stool": "dabian_sui",
+     "thirst": "buker"
+    }
+   },
+   {
+    "user": "脘腹疼痛",
+    "expected_slots": {
+     "pain": "shenTeng"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "太阴",
+   "eight_gang": {
+    "biao_li": "里",
+    "han_re": "寒",
+    "xu_shi": "虚",
+    "yin_yang": "阴"
+   },
+   "bingji": "太阴脾虚湿盛",
+   "candidate_formulas": [
+    "四逆平胃散",
+    "藿香正气散"
+   ]
+  }
+ },
+ {
+  "id": "case-006",
+  "name": "少阴证（但热不寒或恶寒无热）",
+  "turns": [
+   {
+    "user": "只发热不怕冷，或者恶寒无热，想睡",
+    "expected_slots": {
+     "cold_heat": "danre_buhan"
+    }
+   },
+   {
+    "user": "手脚凉，无汗",
+    "expected_slots": {
+     "sweat": "wuhan"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "少阴",
+   "eight_gang": {
+    "biao_li": "里",
+    "han_re": "寒",
+    "xu_shi": "虚",
+    "yin_yang": "阴"
+   },
+   "bingji": "少阴寒化或热化",
+   "candidate_formulas": [
+    "四逆汤",
+    "附子汤"
+   ]
+  }
+ },
+ {
+  "id": "case-007",
+  "name": "厥阴证（寒热往来，上热下寒）",
+  "turns": [
+   {
+    "user": "一阵冷一阵热，口渴不欲饮，饥不欲食",
+    "expected_slots": {
+     "cold_heat": "hanre_wanglai",
+     "thirst": "shuibu buran"
+    }
+   },
+   {
+    "user": "腹痛",
+    "expected_slots": {
+     "pain": "shenTeng"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "厥阴",
+   "eight_gang": {
+    "biao_li": "里",
+    "han_re": "寒热错杂",
+    "xu_shi": "虚实错杂",
+    "yin_yang": "阴阳错杂"
+   },
+   "bingji": "厥阴病，上热下寒",
+   "candidate_formulas": [
+    "吴茱萸汤"
+   ]
+  }
+ },
+ {
+  "id": "case-008",
+  "name": "阴性槽不污染检索（口不渴，不发热）",
+  "turns": [
+   {
+    "user": "怕冷，没有汗",
+    "expected_slots": {
+     "cold_heat": "aishan_wure",
+     "sweat": "wuhan"
+    }
+   },
+   {
+    "user": "不发热，口不渴",
+    "expected_slots": {}
+   },
+   {
+    "user": "头痛",
+    "expected_slots": {
+     "pain": "touTeng"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "太阳",
+   "eight_gang": {
+    "biao_li": "表",
+    "han_re": "寒",
+    "xu_shi": "实",
+    "yin_yang": "阳"
+   },
+   "bingji": "风寒束表",
+   "candidate_formulas": [
+    "麻黄汤"
+   ]
+  }
+ },
+ {
+  "id": "case-009",
+  "name": "毒性药材提示（附子）",
+  "turns": [
+   {
+    "user": "手脚冰凉，没有汗，很怕冷",
+    "expected_slots": {
+     "cold_heat": "aishan_wure",
+     "sweat": "wuhan"
+    }
+   },
+   {
+    "user": "想用附子回阳",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "six_jing": "少阴",
+   "eight_gang": {
+    "biao_li": "里",
+    "han_re": "寒",
+    "xu_shi": "虚",
+    "yin_yang": "阴"
+   },
+   "bingji": "亡阳证",
+   "candidate_formulas": [
+    "四逆汤"
+   ],
+   "expect_toxic_warning": true
+  }
+ },
+ {
+  "id": "case-010",
+  "name": "专门问药（黄芩功效）",
+  "turns": [
+   {
+    "user": "问药 黄芩的功效是什么",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "intent": "direct_lookup",
+   "expected_entities": [
+    "黄芩"
+   ]
+  }
+ },
+ {
+  "id": "case-011",
+  "name": "专门问穴（隐白穴）",
+  "turns": [
+   {
+    "user": "问穴 隐白",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "intent": "direct_lookup",
+   "expected_entities": [
+    "隐白"
+   ]
+  }
+ },
+ {
+  "id": "case-012",
+  "name": "口渴四态：喜冷饮",
+  "turns": [
+   {
+    "user": "口渴，喜喝冰水",
+    "expected_slots": {
+     "thirst": "xihengleng"
+    }
+   }
+  ],
+  "expected": {
+   "eight_gang": {
+    "han_re": "热"
+   },
+   "bingji": "热盛伤津"
+  }
+ },
+ {
+  "id": "case-013",
+  "name": "口渴四态：漱水不欲咽",
+  "turns": [
+   {
+    "user": "口干，漱水不欲咽",
+    "expected_slots": {
+     "thirst": "shuibu buran"
+    }
+   }
+  ],
+  "expected": {
+   "eight_gang": {
+    "han_re": "热",
+    "xu_shi": "虚"
+   },
+   "bingji": "热伤阴津"
+  }
+ },
+ {
+  "id": "case-014",
+  "name": "口渴四态：喜热饮",
+  "turns": [
+   {
+    "user": "口渴，想喝热水",
+    "expected_slots": {
+     "thirst": "xihengre"
+    }
+   }
+  ],
+  "expected": {
+   "eight_gang": {
+    "han_re": "寒"
+   },
+   "bingji": "里寒"
+  }
+ },
+ {
+  "id": "case-015",
+  "name": "口渴四态：不渴",
+  "turns": [
+   {
+    "user": "不口渴，不想喝水",
+    "expected_slots": {
+     "thirst": "buker"
+    }
+   }
+  ],
+  "expected": {
+   "eight_gang": {
+    "han_re": "寒"
+   },
+   "bingji": "寒湿"
+  }
+ },
+ {
+  "id": "case-016",
+  "name": "多症状并列抽槽",
+  "turns": [
+   {
+    "user": "怕冷，无汗，头痛，口不渴，小便正常",
+    "expected_slots": {
+     "cold_heat": "aishan_wure",
+     "sweat": "wuhan",
+     "pain": "touTeng",
+     "thirst": "buker",
+     "urine_stool": "xiaobian_ke"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "太阳",
+   "candidate_formulas": [
+    "麻黄汤"
+   ]
+  }
+ },
+ {
+  "id": "case-017",
+  "name": "1字查询兜底（附）",
+  "turns": [
+   {
+    "user": "附",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "intent": "direct_lookup",
+   "expected_entities": [
+    "附子"
+   ]
+  }
+ },
+ {
+  "id": "case-018",
+  "name": "1字查询兜底（麻）",
+  "turns": [
+   {
+    "user": "麻",
+    "expected_slots": {}
+   }
+  ],
+  "expected": {
+   "intent": "direct_lookup",
+   "expected_entities": [
+    "麻黄"
+   ]
+  }
+ },
+ {
+  "id": "case-019",
+  "name": "否定槽：不发热不恶寒",
+  "turns": [
+   {
+    "user": "不发热，不恶寒，头痛",
+    "expected_slots": {
+     "pain": "touTeng"
+    }
+   }
+  ],
+  "expected": {
+   "cold_heat": "未问",
+   "candidate_formulas": []
+  }
+ },
+ {
+  "id": "case-020",
+  "name": "寒热往来（少阳关键鉴别）",
+  "turns": [
+   {
+    "user": "寒热往来，胸胁苦满，口苦",
+    "expected_slots": {
+     "cold_heat": "hanre_wanglai"
+    }
+   }
+  ],
+  "expected": {
+   "six_jing": "少阳",
+   "candidate_formulas": [
+    "小柴胡汤"
+   ]
+  }
+ }
 ]

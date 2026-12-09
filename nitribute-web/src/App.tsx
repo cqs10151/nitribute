@@ -85,7 +85,9 @@ export default function App() {
 
   return (
     <ToasterProvider>
-      <BrowserRouter>
+      {/* GitHub Pages 项目页部署在子路径（如 /nitribute/），basename 必须跟随 Vite base，
+          否则路由与静态资源 404。RestorePath 负责把 404.html 传来的 ?p=/真实路径 还原。 */}
+      <BrowserRouter basename={import.meta.env.BASE_URL || '/'}>
         <RestorePath />
         <div className="min-h-screen flex flex-col bg-surface">
           <Header />

@@ -2,17 +2,18 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <title>倪师致敬 · 页面重定向</title>
+    <title>致敬倪师 · 页面重定向</title>
     <script>
       // GitHub Pages SPA fallback：将任意 404 路径重定向到根 index.html 的 ?p= 查询参数形式，
-      // 由 App.tsx 的 RestorePath 在应用内还原路径。
+      // 由 App.tsx 的 RestorePath 在应用内还原真实路径。
       (function () {
-        // 部署在项目子路径（如 /nitribute/）时，去掉第一段作为 base。
+        // 部署在项目子路径（如 /nitribute/）时，保留第一段作为 base，
+        // 避免重定向到根域名（双重 /nitribute/ 或丢失 base）。
         var segments = location.pathname.split('/').filter(Boolean);
-        var isProjectPage = /^\/[A-Za-z0-9_.-]+\/$/.test(location.pathname) === false && segments.length > 0;
-        var path = '/' + segments.slice(isProjectPage ? 1 : 0).join('/');
-        if (path === '//') path = '/';
-        var redirect = '/?p=' + encodeURIComponent(path + location.search + location.hash);
+        var base = segments.length > 0 ? '/' + segments[0] + '/' : '/';
+        var path = '/' + segments.slice(1).join('/');
+        if (path === '//' || path === '/') path = '/';
+        var redirect = base + '?p=' + encodeURIComponent(path + location.search + location.hash);
         location.replace(redirect);
       })();
     </script>

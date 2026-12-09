@@ -77,7 +77,8 @@ async function putIdbBytes(bytes: Uint8Array): Promise<void> {
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = conn.transaction(IDB_STORE, 'readwrite');
-      const req = tx.objectStore(IDB_STORE).put(bytes.slice(0), IDB_KEY);
+      // bytes.buffer.slice(0)：复制一份独立的 ArrayBuffer 再存入，避免外部视图被后续改写污染缓存。
+      const req = tx.objectStore(IDB_STORE).put(bytes.buffer.slice(0), IDB_KEY);
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error ?? new Error('IndexedDB 写入失败'));
     });

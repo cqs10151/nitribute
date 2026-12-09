@@ -82,14 +82,32 @@ def detect_intent(query: str, con: sqlite3.Connection) -> List[SearchPlan]:
                 return plans
 
     # 2) 语义查询中识别实体名（双向包含：name in q 或 q in name，长度≥2）
+    #    命中方向区分（修复"桂枝汤"被长词截断）：
+    #      - name === q：精确匹配，最高优先级，永不被截断；
+    #      - name.includes(q)（搜"桂枝汤"同时命中"桂枝汤/柴胡桂枝汤"）：短→长，本方优先于加味方；
+    #      - q.includes(name)（长句提取实体）：长→短。
     load_entity_cache(con)
     found = {"herb": [], "formula": [], "acupoint": []}
     for ent_type, names in _ENTITY_CACHE.items():
         for name in names:
-            if len(name) >= 2 and (name in q or q in name):
-                found[ent_type].append(name)
+            if len(name) < 2:
+                continue
+            if name == q:
+                found[ent_type].append((name, 0, "exact"))
+            elif name in q:
+                found[ent_type].append((name, 1, "contains_q"))
+            elif q in name:
+                found[ent_type].append((name, 2, "in_name"))
+
+    def _entity_sort(item):
+        name, direction, _ = item
+        # 方向小者优先；同方向内：contains_q 按名称短→长，in_name 按名称长→短
+        if direction == 1:
+            return (direction, len(name))
+        return (direction, -len(name))
+
     for ent_type in found:
-        found[ent_type] = sorted(set(found[ent_type]), key=len, reverse=True)[:3]
+        found[ent_type] = [n for n, _, _ in sorted(set(found[ent_type]), key=_entity_sort)[:5]]
 
     if any(found.values()):
         meridian = _detect_meridian(q)
@@ -127,13 +145,17 @@ def search_structured(con: sqlite3.Connection, plan: SearchPlan) -> List[dict]:
         keys = ["name", "original", "action", "dosage_raw", "clinical_notes",
                 "nature_category", "flavor", "meridians", "category",
                 "historical_notes", "herb_comparisons", "nature", "source_path"]
-        # 层1：精确
+        # 层1：精确 name = ?（score 12）> 层2：前缀/别名 LIKE（score 10）> 层3：FTS（score 9）
+        score = 9.0
         rows = con.execute(f"SELECT rowid, {', '.join(keys)} FROM herb WHERE name = ?", (t,)).fetchall()
-        if not rows:
-            # 层2：前缀/别名 LIKE
+        if rows:
+            score = 12.0
+        else:
             rows = con.execute(
                 f"SELECT rowid, {', '.join(keys)} FROM herb WHERE name LIKE ? OR original LIKE ? LIMIT ?",
                 (f"{t}%", f"%{t}%", plan.top)).fetchall()
+            if rows:
+                score = 10.0
         if not rows:
             # 层3：Contentless FTS5 bigram -> 拿 rowid 反查
             fts = con.execute("SELECT rowid FROM herb_fts WHERE herb_fts MATCH ? LIMIT ?", (t, plan.top)).fetchall()
@@ -145,7 +167,7 @@ def search_structured(con: sqlite3.Connection, plan: SearchPlan) -> List[dict]:
             hits.append({
                 "source": "中药", "chunk_id": f"herb:{_get_rowid(r)}",
                 "heading": r["name"], "text": (r["action"] or "")[:400],
-                "loc": r["source_path"] or "herb", "score": 10.0, "type": "herb",
+                "loc": r["source_path"] or "herb", "score": score, "type": "herb",
                 "entity_refs": f'[{{"type":"herb","name":"{r["name"]}"}}]',
                 "detail": _row_to_dict(r, keys),
             })
@@ -153,12 +175,18 @@ def search_structured(con: sqlite3.Connection, plan: SearchPlan) -> List[dict]:
     elif plan.intent == "formula":
         keys = ["name", "alias", "meridian", "category", "components", "indication",
                 "contraindication", "dosage_raw", "explanation", "keywords", "oral_profile", "source_path"]
+        # 层1：精确 name = ?（score 12）> 层2：前缀/别名 LIKE（score 10）> 层3：FTS（score 9）
+        score = 9.0
         rows = con.execute("SELECT rowid, id, " + ", ".join(keys) + " FROM formula WHERE name = ?", (t,)).fetchall()
-        if not rows:
+        if rows:
+            score = 12.0
+        else:
             rows = con.execute(
                 "SELECT rowid, id, " + ", ".join(keys) +
                 " FROM formula WHERE name LIKE ? OR alias LIKE ? LIMIT ?",
                 (f"{t}%", f"%{t}%", plan.top)).fetchall()
+            if rows:
+                score = 10.0
         if not rows:
             fts = con.execute("SELECT rowid FROM formula_fts WHERE formula_fts MATCH ? LIMIT ?", (t, plan.top)).fetchall()
             fts_ids = [r[0] for r in fts]
@@ -169,7 +197,7 @@ def search_structured(con: sqlite3.Connection, plan: SearchPlan) -> List[dict]:
             hits.append({
                 "source": "方剂", "chunk_id": f"formula:{r['id']}",
                 "heading": r["name"], "text": (r["indication"] or "")[:400],
-                "loc": f"formula:{r['id']}", "score": 10.0, "type": "formula",
+                "loc": f"formula:{r['id']}", "score": score, "type": "formula",
                 "entity_refs": f'[{{"type":"formula","id":"{r["id"]}","name":"{r["name"]}"}}]',
                 "detail": {"id": r["id"], **_row_to_dict(r, keys)},
             })
@@ -178,14 +206,17 @@ def search_structured(con: sqlite3.Connection, plan: SearchPlan) -> List[dict]:
         keys = ["name", "meridian", "attribute", "description", "location_raw",
                 "needling_raw", "moxibustion_raw", "clinical_notes", "contraindication", "source_path"]
         meridian = plan.meridian
-        # 层1：精确（如指定经络，加 meridian 过滤）
+        # 层1：精确（如指定经络，加 meridian 过滤）score 12 > 层2：前缀 LIKE score 10 > 层3：FTS score 9
+        score = 9.0
         if meridian:
             rows = con.execute(
                 f"SELECT rowid, {', '.join(keys)} FROM acupoint WHERE name = ? AND meridian LIKE ?",
                 (t, f"%{meridian}%")).fetchall()
         else:
             rows = con.execute(f"SELECT rowid, {', '.join(keys)} FROM acupoint WHERE name = ?", (t,)).fetchall()
-        if not rows:
+        if rows:
+            score = 12.0
+        else:
             # 层2：前缀 LIKE
             like = f"{t}%"
             if meridian:
@@ -196,6 +227,8 @@ def search_structured(con: sqlite3.Connection, plan: SearchPlan) -> List[dict]:
                 rows = con.execute(
                     f"SELECT rowid, {', '.join(keys)} FROM acupoint WHERE name LIKE ? LIMIT ?",
                     (like, plan.top)).fetchall()
+            if rows:
+                score = 10.0
         if not rows:
             # 层3：FTS5 bigram
             fts = con.execute("SELECT rowid FROM acupoint_fts WHERE acupoint_fts MATCH ? LIMIT ?", (t, plan.top)).fetchall()
@@ -313,7 +346,11 @@ def unified_search(query: str, top: int = 8) -> List[dict]:
             all_hits.append(base)
 
         merged = merge_hits(all_hits)
-        return merged[:top]
+        # 双通道保底：结构化实体命中优先展示，语义（chunk）命中不被高分结构化结果
+        # 挤出——单字/症状查询（如 ret-009 "麻"）依赖 chunk 兑底，不能被 10 条实体结果挤空。
+        structured = [h for h in merged if h.get("type") != "chunk"][:top]
+        semantic = [h for h in merged if h.get("type") == "chunk"][:top]
+        return structured + semantic
     finally:
         con.close()
 

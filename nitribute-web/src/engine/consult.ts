@@ -11,20 +11,28 @@ export function createConsultState(verifyMode: ConsultState['verifyMode'] = 'off
     retrieved: [],
     round: 0,
     verifyRound: 0,
+    turns: 0,
     done: false,
     verifyMode,
   };
 }
 
-/** 用户输入先进槽位抽取；已采集槽位 first-win，不被后文覆盖。 */
+/** 用户输入先进槽位抽取；已采集槽位 first-win，不被后文覆盖。
+ * chief 同步写入 slots（value_id='chief'），消除 missingRequired 死循环；
+ * 每一轮用户对话推进 turns 交互轮次，禁止永远显示 0/1。 */
 export function applyUserTurn(previous: ConsultState, userText: string): ConsultState {
+  const text = userText.trim();
   const next: ConsultState = {
     ...previous,
-    chief: previous.chief || userText.slice(0, 60),
+    chief: previous.chief || text.slice(0, 60),
     slots: { ...previous.slots },
     retrieved: previous.retrieved,
+    turns: previous.turns + 1,
   };
-  const updates = extractAllSlots(userText, next.slots);
+  if (text && !Object.prototype.hasOwnProperty.call(next.slots, 'chief')) {
+    next.slots.chief = { value_id: 'chief', label: text.slice(0, 60), hit_terms: [] };
+  }
+  const updates = extractAllSlots(text, next.slots);
   for (const [key, value] of Object.entries(updates)) {
     if (!Object.prototype.hasOwnProperty.call(next.slots, key)) next.slots[key] = value;
   }

@@ -113,7 +113,12 @@ export async function ftsSearch(
   }
   sql += ' LIMIT ?';
   params.push(limit);
-  return exec(sql, params);
+  const baseRows = await exec(sql, params);
+  // 把 FTS5 bm25 排名回写到行 rank 字段，scoreRow 的 bm25 次级排序才能真正生效。
+  return baseRows.map((row) => ({
+    ...row,
+    rank: rankMap.get(Number(row.rowid)) ?? 0,
+  }));
 }
 
 interface ScoreRow {

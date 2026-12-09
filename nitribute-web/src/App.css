@@ -1,5 +1,76 @@
-/* 全局样式补充（Tailwind v4：CSS-first 主题已在 index.css 定义） */
+/* 全局样式补充（Tailwind v4：CSS-first 主题已在 index.css 定义）。
+   所有规则必须落在 @layer 内：未分层 CSS 会压过工具类（含 mx-auto 居中），
+   导致 max-w-5xl mx-auto 贴左失效。 */
 @reference "./index.css";
+
+@layer base {
+  /* 滚动条美化（分层，避免覆盖工具类） */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #d1d5db transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: #d1d5db;
+    border-radius: 3px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: #9ca3af;
+  }
+
+  /* 选择文本样式 */
+  ::selection {
+    background-color: #c9d8b4;
+    color: #2b3a1e;
+  }
+
+  /* 焦点可见性 */
+  *:focus-visible {
+    outline: 2px solid #5f7a42;
+    outline-offset: 2px;
+  }
+
+  /* 禁用状态 */
+  :disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+}
+
+@layer components {
+  /* 链接（与 .link 组件类一致，统一分层） */
+  a {
+    @apply text-primary-600 hover:text-primary-700 underline-offset-2 hover:underline transition-colors;
+  }
+
+  /* 代码块 */
+  pre {
+    @apply bg-gray-100 rounded-lg p-4 overflow-x-auto text-sm;
+  }
+  code {
+    @apply bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono;
+  }
+  pre code {
+    @apply bg-transparent p-0;
+  }
+
+  /* 表格 */
+  table {
+    @apply w-full border-collapse;
+  }
+  th, td {
+    @apply border border-gray-200 px-3 py-2 text-left;
+  }
+  th {
+    @apply bg-gray-50 font-semibold;
+  }
+}
 
 @layer utilities {
   .safe-area-inset-bottom {
@@ -10,72 +81,7 @@
   }
 }
 
-/* 滚动条美化 */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #d1d5db transparent;
-}
-*::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
-*::-webkit-scrollbar-thumb {
-  background-color: #d1d5db;
-  border-radius: 3px;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background-color: #9ca3af;
-}
-
-/* 选择文本样式 */
-::selection {
-  background-color: #fad9ad;
-  color: #783812;
-}
-
-/* 焦点可见性 */
-*:focus-visible {
-  outline: 2px solid #ee851a;
-  outline-offset: 2px;
-}
-
-/* 禁用状态 */
-:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-
-/* 链接 */
-a {
-  @apply text-primary-600 hover:text-primary-700 underline-offset-2 hover:underline transition-colors;
-}
-
-/* 代码块 */
-pre {
-  @apply bg-gray-100 rounded-lg p-4 overflow-x-auto text-sm;
-}
-code {
-  @apply bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono;
-}
-pre code {
-  @apply bg-transparent p-0;
-}
-
-/* 表格 */
-table {
-  @apply w-full border-collapse;
-}
-th, td {
-  @apply border border-gray-200 px-3 py-2 text-left;
-}
-th {
-  @apply bg-gray-50 font-semibold;
-}
-
-/* 动画 */
+/* 动画（纯 keyframes，不涉及布局覆盖） */
 @keyframes fadeIn {
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }

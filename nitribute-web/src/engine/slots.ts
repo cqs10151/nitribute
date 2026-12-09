@@ -25,6 +25,16 @@ function isExplicitNegativeValue(slot: SlotDef, term: string): boolean {
   return (slot.neg_phrases ?? []).includes(term);
 }
 
+/** 寒热并见合并判定词表（matchSlot 专用）：同一句同时命中寒/热 → aishan_fare */
+const COLD_TERMS = ['恶寒', '畏寒', '怕冷', '怕风', '发冷'];
+const HEAT_TERMS = ['发热', '发烧', '发高烧', '身热'];
+
+/** 仅命中通用肯定词（未命中具体子枚举）时的通用阳性态，禁止落入 values[0]。 */
+const GENERIC_VALUES: Record<string, { id: string; label: string }> = {
+  cold_heat: { id: 'fare_general', label: '发热（未明确恶寒）' },
+  thirst: { id: 'kouke_general', label: '口渴（未分冷热）' },
+};
+
 interface SlotCandidate {
   term: string;
   len: number;
@@ -32,7 +42,7 @@ interface SlotCandidate {
   val?: SlotEnumValue;
 }
 
-/** 单槽位匹配 v3：阴性枚举优先 → 否定短语掩码 → 最长肯定候选。 */
+/** 单槽位匹配 v4：阴性枚举优先 → 否定短语掩码 → 寒热并见合并 → 最长具体枚举 → 通用阳性态。 */
 export function matchSlot(text: string, slot: SlotDef): SlotValue | null {
   const t = (text || '').trim();
   if (!t) return null;
@@ -54,28 +64,53 @@ export function matchSlot(text: string, slot: SlotDef): SlotValue | null {
 
   // 2) 先掩码本槽位否定短语，再在剩余文本中收集肯定候选。
   const masked = maskNegPhrases(t, slot);
-  const candidates: SlotCandidate[] = [];
+  const valueHits: SlotCandidate[] = [];
+  const phraseHits: SlotCandidate[] = [];
   for (const val of slot.values ?? []) {
     for (const term of val.match_terms ?? []) {
       if (term && masked.includes(term)) {
-        candidates.push({ term, len: term.length, type: 'value', val });
+        valueHits.push({ term, len: term.length, type: 'value', val });
       }
     }
   }
   for (const kw of [...(slot.pos_phrases ?? []), ...(slot.oral_triggers ?? [])]) {
     if (kw && masked.includes(kw)) {
-      candidates.push({ term: kw, len: kw.length, type: 'phrase' });
+      phraseHits.push({ term: kw, len: kw.length, type: 'phrase' });
     }
   }
-  if (candidates.length === 0) return null;
 
-  // 3) 按匹配词长度降序，跳过仍处于局部否定作用域内的候选。
-  candidates.sort((a, b) => b.len - a.len);
-  for (const candidate of candidates) {
-    const idx = masked.indexOf(candidate.term);
-    if (hasNegPrefix(masked, idx)) continue;
+  // 3) 寒热并见合并：同一句同时命中寒（恶寒/怕冷/怕风/发冷）与热（发热/发烧/身热）
+  //    → 恶寒发热并见，hit_terms 保留全部命中词（不再只留 1 个）。
+  if (slot.key === 'cold_heat' && valueHits.length > 0) {
+    const coldHit = COLD_TERMS.filter(
+      (term) => masked.includes(term) && !hasNegPrefix(masked, masked.indexOf(term)),
+    );
+    const heatHit = HEAT_TERMS.filter(
+      (term) => masked.includes(term) && !hasNegPrefix(masked, masked.indexOf(term)),
+    );
+    if (coldHit.length > 0 && heatHit.length > 0) {
+      const fare = (slot.values ?? []).find((v) => v.id === 'aishan_fare');
+      if (fare) {
+        return { value_id: 'aishan_fare', label: fare.label, hit_terms: [...coldHit, ...heatHit] };
+      }
+    }
+  }
+
+  // 4) 具体枚举值命中：按匹配词长度降序，跳过仍处于局部否定作用域内的候选。
+  for (const candidate of [...valueHits].sort((a, b) => b.len - a.len)) {
+    if (hasNegPrefix(masked, masked.indexOf(candidate.term))) continue;
     if (candidate.type === 'value' && candidate.val) {
       return { value_id: candidate.val.id, label: candidate.val.label, hit_terms: [candidate.term] };
+    }
+  }
+
+  // 5) 仅命中通用肯定词（如只说"口渴"/"身热"，未命中具体子枚举）→ 通用阳性态，
+  //    不得落入 values[0]（不渴/恶寒无热 等错误兜底）。
+  for (const candidate of [...phraseHits].sort((a, b) => b.len - a.len)) {
+    if (hasNegPrefix(masked, masked.indexOf(candidate.term))) continue;
+    const generic = GENERIC_VALUES[slot.key];
+    if (generic) {
+      return { value_id: generic.id, label: generic.label, hit_terms: [candidate.term] };
     }
     const fallback = slot.values?.[0];
     return {

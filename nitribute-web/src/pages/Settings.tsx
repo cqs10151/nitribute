@@ -16,10 +16,11 @@ export function Settings() {
     (async () => {
       try {
         const info = await getDatabaseInfo();
-        const pageCount = await queryOne<{ page_count?: number }>('PRAGMA page_count');
-        const pageSize = await queryOne<{ page_size?: number }>('PRAGMA page_size');
-        const bytes = Number(pageCount?.page_count ?? 0) * Number(pageSize?.page_size ?? 0);
-        setDbInfo(`${(bytes / 1024 / 1024).toFixed(1)} MB · backend=${info.backend} · cached=${info.cached}`);
+        setDbInfo(
+          info.cached
+            ? `${(info.bytes / 1024 / 1024).toFixed(1)} MB · 已从本地缓存秒开 · backend=${info.backend}`
+            : `${(info.bytes / 1024 / 1024).toFixed(1)} MB · 本次首次下载并已写入缓存 · backend=${info.backend}`,
+        );
       } catch {
         setDbInfo('未知');
       }
@@ -55,14 +56,11 @@ export function Settings() {
       setTestResult(result);
       if (result.ok) {
         success(`连通性测试通过！可用模型: ${result.models?.join(', ') || '未知'}`);
-      } else {
-        const diag = diagnoseCORSError(new Error(result.error || '未知错误'));
-        error(`${diag.message}: ${diag.suggestion}`);
       }
+      // 失败详情只在页面内联面板展示（与 toast 双重重复报错已去除）。
     } catch (err) {
       const diag = diagnoseCORSError(err instanceof Error ? err : new Error(String(err)));
-      error(`${diag.message}: ${diag.suggestion}`);
-      setTestResult({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      setTestResult({ ok: false, error: `${diag.message}: ${diag.suggestion}` });
     } finally {
       setTesting(false);
     }
@@ -163,7 +161,7 @@ export function Settings() {
             />
             <div>
               <span className="font-medium text-gray-900">启用 Cloudflare Worker 反向代理（解决 CORS）</span>
-              <p className="text-xs text-gray-500 mt-1">需自行部署 Worker（见 <a href="/worker-proxy.md" className="underline hover:text-primary-600">说明文档</a>），开启后请求将经由 Worker 转发，绕过浏览器 CORS 限制。iOS 原生端无此问题。</p>
+              <p className="text-xs text-gray-500 mt-1">需自行部署 Worker（见 <a href={`${import.meta.env.BASE_URL || '/'}worker-proxy.md`} className="underline hover:text-primary-600">说明文档</a>），开启后请求将经由 Worker 转发，绕过浏览器 CORS 限制。iOS 原生端无此问题。</p>
             </div>
           </label>
           {config.worker_proxy_enabled && (
@@ -194,13 +192,13 @@ export function Settings() {
         <p className="mt-2 text-xs text-gray-500">包括：历史记录、收藏夹、LLM 配置、Worker 设置。OPFS/IndexedDB 中的 SQLite 知识库不会被删除。</p>
       </section>
 
-      <section className="bg-white rounded-2xl border border-gray-200 p-6 shadow-sm">
-        <h2 className="text-xl font-semibold text-gray-900 mb-2">关于</h2>
-        <div className="prose prose-sm max-w-none text-gray-600">
-          <p><strong>倪师致敬 · 经典中医学习工具</strong></p>
-          <p>版本：v2.2 (M0/M1 完成，M2 收口中) · 技术栈：React 19 + Vite 8 + TypeScript + Tailwind v4 + sqlite-wasm</p>
+      <section className="rounded-2xl border border-[#e6e3da] bg-white p-6 shadow-sm">
+        <h2 className="mb-2 text-xl font-semibold text-gray-900">关于</h2>
+        <div className="max-w-none text-sm text-gray-600">
+          <p><strong>致敬倪师 · 经典中医学习工具</strong></p>
+          <p>技术栈：React 19 + Vite 8 + TypeScript + Tailwind v4 + sqlite-wasm · 契约版本见 manifest.json</p>
           <p>数据来源：倪海厦讲稿/医案/本草/针灸、《黄帝内经》《伤寒论》《金匮要略》《神农本草经》</p>
-          <p>授权：仅个人学习与研究，非商业分发。详见 <a href="/SOURCES.yaml" className="underline hover:text-primary-600">SOURCES.yaml</a>。</p>
+          <p>授权：仅个人学习与研究，非商业分发。详见 <a href={`${import.meta.env.BASE_URL || '/'}SOURCES.yaml`} className="underline hover:text-primary-600">SOURCES.yaml</a>。</p>
           <p className="mt-4"><strong>免责声明：</strong>本工具仅供学习研究参考，不构成诊断、处方或治疗建议，不可替代执业医师面诊。身体不适请及时线下就医。</p>
         </div>
       </section>

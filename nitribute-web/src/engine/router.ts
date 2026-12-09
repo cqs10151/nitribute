@@ -76,13 +76,27 @@ export function detectIntent(query: string, entityCache: EntityCache): SearchPla
   const found: Record<string, string[]> = { herb: [], formula: [], acupoint: [] };
   for (const [entType, names] of Object.entries(entityCache)) {
     for (const name of names) {
-      if (name.length >= 2 && (name.includes(q) || q.includes(name))) {
-        found[entType].push(name);
+      if (name.length < 2) continue;
+      if (name === q) {
+        found[entType].push(name); // 精确匹配：最高优先级，永不被截断
+      } else if (name.includes(q)) {
+        found[entType].push(name); // q 是 name 子串（如搜"桂枝汤"同时命中"柴胡桂枝汤"）
+      } else if (q.includes(name)) {
+        found[entType].push(name); // name 是 q 子串（长句提取实体）
       }
     }
   }
+  // 排序：精确 > name.includes(q) 按名称短→长（本方优先于加味方）> q.includes(name) 按名称长→短；
+  // 扩大切片上限到 5，确保本方永不丢失。
   for (const entType of Object.keys(found)) {
-    found[entType] = [...new Set(found[entType])].sort((a, b) => b.length - a.length).slice(0, 3);
+    found[entType] = [...new Set(found[entType])].sort((a, b) => {
+      const aExact = a === q ? 0 : a.includes(q) ? 1 : 2;
+      const bExact = b === q ? 0 : b.includes(q) ? 1 : 2;
+      if (aExact !== bExact) return aExact - bExact;
+      if (aExact === 1) return a.length - b.length;   // 短→长
+      if (aExact === 2) return b.length - a.length;   // 长→短
+      return 0;
+    }).slice(0, 5);
   }
 
   if (Object.values(found).some((arr) => arr.length > 0)) {
@@ -108,9 +122,14 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
     const keys = ['name', 'original', 'action', 'dosage_raw', 'clinical_notes',
       'nature_category', 'flavor', 'meridians', 'category',
       'historical_notes', 'herb_comparisons', 'nature', 'source_path'];
+    // 层1：精确 name = ?（score 12）> 层2：前缀/别名 LIKE（score 10）> 层3：FTS（score 9）
+    let score = 9;
     let rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name = ?`, [t]);
-    if (rows.length === 0) {
+    if (rows.length > 0) {
+      score = 12;
+    } else {
       rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name LIKE ? OR original LIKE ? LIMIT ?`, [`${t}%`, `%${t}%`, plan.top]);
+      if (rows.length > 0) score = 10;
     }
     if (rows.length === 0) {
       const fts = await exec('SELECT rowid FROM herb_fts WHERE herb_fts MATCH ? LIMIT ?', [t, plan.top]);
@@ -126,7 +145,7 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
         heading: str(r, 'name'),
         text: str(r, 'action').slice(0, 400),
         loc: str(r, 'source_path') || 'herb',
-        score: 10,
+        score,
         type: 'herb',
         entity_refs: JSON.stringify([{ type: 'herb', name: str(r, 'name') }]),
         detail: r,
@@ -135,9 +154,14 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
   } else if (plan.intent === 'formula') {
     const keys = ['name', 'alias', 'meridian', 'category', 'components', 'indication',
       'contraindication', 'dosage_raw', 'explanation', 'keywords', 'oral_profile', 'source_path'];
+    // 层1：精确 name = ?（score 12）> 层2：前缀/别名 LIKE（score 10）> 层3：FTS（score 9）
+    let score = 9;
     let rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name = ?`, [t]);
-    if (rows.length === 0) {
+    if (rows.length > 0) {
+      score = 12;
+    } else {
       rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name LIKE ? OR alias LIKE ? LIMIT ?`, [`${t}%`, `%${t}%`, plan.top]);
+      if (rows.length > 0) score = 10;
     }
     if (rows.length === 0) {
       const fts = await exec('SELECT rowid FROM formula_fts WHERE formula_fts MATCH ? LIMIT ?', [t, plan.top]);
@@ -154,7 +178,7 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
         heading: str(r, 'name'),
         text: str(r, 'indication').slice(0, 400),
         loc: `formula:${id}`,
-        score: 10,
+        score,
         type: 'formula',
         entity_refs: JSON.stringify([{ type: 'formula', id, name: str(r, 'name') }]),
         detail: r,
@@ -164,17 +188,22 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
     const keys = ['name', 'meridian', 'attribute', 'description', 'location_raw',
       'needling_raw', 'moxibustion_raw', 'clinical_notes', 'contraindication', 'source_path'];
     const meridian = plan.meridian;
+    // 层1：精确（score 12）> 层2：前缀 LIKE（score 10）> 层3：FTS（score 9）
+    let score = 9;
     let rows: Record<string, unknown>[] = [];
     if (meridian) {
       rows = await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name = ? AND meridian LIKE ?`, [t, `%${meridian}%`]);
     } else {
       rows = await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name = ?`, [t]);
     }
-    if (rows.length === 0) {
+    if (rows.length > 0) {
+      score = 12;
+    } else {
       const like = `${t}%`;
       rows = meridian
         ? await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? AND meridian LIKE ? LIMIT ?`, [like, `%${meridian}%`, plan.top])
         : await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? LIMIT ?`, [like, plan.top]);
+      if (rows.length > 0) score = 10;
     }
     if (rows.length === 0) {
       const fts = await exec('SELECT rowid FROM acupoint_fts WHERE acupoint_fts MATCH ? LIMIT ?', [t, plan.top]);
@@ -192,7 +221,7 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
         heading: str(r, 'name'),
         text: str(r, 'description').slice(0, 400),
         loc: str(r, 'source_path') || 'acupoint',
-        score: 10,
+        score,
         type: 'acupoint',
         entity_refs: JSON.stringify([{ type: 'acupoint', name: str(r, 'name') }]),
         detail: r,
@@ -294,7 +323,11 @@ export async function unifiedSearch(
 
   const typeFilter = options.typeFilter ?? 'all';
   if (typeFilter && typeFilter !== 'all') {
-    plans = plans.filter((plan) => (typeFilter === 'chunk' ? plan.intent === 'semantic' : plan.intent === typeFilter));
+    const matchesType = (plan: SearchPlan) => (typeFilter === 'chunk' ? plan.intent === 'semantic' : plan.intent === typeFilter);
+    const matching = plans.filter(matchesType);
+    // detectIntent 未生成该类型的计划时补兜底检索计划（formula/herb/acupoint 自动走
+    // FTS/LIKE 查主治/功效/描述），避免分类筛选下搜症状被过滤成空数组。
+    plans = matching.length > 0 ? matching : [{ intent: typeFilter as SearchPlan['intent'], target: query, top }];
   }
 
   const allHits: SearchHit[][] = [];
@@ -306,7 +339,12 @@ export async function unifiedSearch(
     const hints = options.hints ?? await loadOralHints();
     allHits.push(await semanticSearch(exec, semanticPlan.target, semanticPlan.top, hints));
   }
-  return mergeHits(allHits).slice(0, top);
+  // 双通道保底（与 Python unified_search 同构）：结构化实体命中优先展示，语义（chunk）
+  // 命中不被高分结构化结果挤出——单字/症状查询依赖 chunk 兑底。
+  const mergedAll = mergeHits(allHits);
+  const structured = mergedAll.filter((h) => h.type !== 'chunk').slice(0, top);
+  const semantic = mergedAll.filter((h) => h.type === 'chunk').slice(0, top);
+  return structured.concat(semantic);
 }
 
 export function mergeHits(allHits: SearchHit[][]): SearchHit[] {

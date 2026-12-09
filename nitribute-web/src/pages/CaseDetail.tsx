@@ -116,7 +116,7 @@ export function CaseDetail() {
           const value = caseDetail[key];
           if (value === undefined || value === null || value === '') return null;
           return (
-            <div key={key} className="bg-white rounded-xl border border-gray-200 p-4">
+            <div key={key} className="bg-white rounded-2xl border border-[#e6e3da] p-4">
               <div className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-1">{label}</div>
               <div className="text-gray-900 whitespace-pre-wrap">{formatValue(key, value)}</div>
             </div>

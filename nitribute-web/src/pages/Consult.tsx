@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useToaster } from '../components/Toaster';
 import {
   createConsultState, applyUserTurn, requiredSlots, buildRetrieveQuery,
@@ -9,10 +10,10 @@ import { unifiedSearch, getEntityCache } from '../engine/router';
 import { loadOralHints } from '../engine/oral_match';
 import { getEvidenceWhitelist, collectDbClauseIds, validateVerifyOutput, needsMoreRounds, buildSystemPrompt, buildUserPrompt } from '../engine/verify';
 import { runGuardrails, findToxicMaterials, getToxicNotice } from '../engine/guardrails';
-import { getDisclaimer, getSlots } from '../engine/contracts';
+import { getSlots } from '../engine/contracts';
 import { verifyCitations, buildCitationUrl, type VerifiedCitation } from '../engine/citation';
 import { getLLMConfig, streamChatCompletion, parseVerifyOutput, hasLLMCredentials } from '../services/llm';
-import type { ConsultState, EntityCache, OralHints, SearchHit } from '../engine/types';
+import type { ConsultState, EntityCache, OralHints, SearchHit, SlotValue } from '../engine/types';
 import type { LLMMessage } from '../services/llm';
 
 interface Message {
@@ -26,6 +27,22 @@ interface Message {
 }
 
 const MAX_FOLLOW_UP_QUESTIONS = 3;
+
+/** 补充线索快捷胶囊：点选后合并状态重新检索（不再重复追问）。 */
+const SUPPLEMENT_CHIPS: Array<{ label: string; slot: string; value: SlotValue }> = [
+  { label: '+ 有汗', slot: 'sweat', value: { value_id: 'youhan', label: '有汗', hit_terms: ['汗出'] } },
+  { label: '+ 无汗', slot: 'sweat', value: { value_id: 'wuhan', label: '无汗', hit_terms: ['无汗'] } },
+  { label: '+ 口渴喜冷', slot: 'thirst', value: { value_id: 'xihengleng', label: '喜冷饮', hit_terms: ['喜冷饮'] } },
+  { label: '+ 不渴', slot: 'thirst', value: { value_id: 'buker', label: '不渴', hit_terms: ['不渴'] } },
+  { label: '+ 头痛身痛', slot: 'pain', value: { value_id: 'shenTeng', label: '身疼', hit_terms: ['身疼'] } },
+  { label: '+ 大便秘', slot: 'urine_stool', value: { value_id: 'dabian_bianmi', label: '大便秘结', hit_terms: ['大便秘'] } },
+  { label: '+ 便溏', slot: 'urine_stool', value: { value_id: 'dabian_sui', label: '大便稀溏', hit_terms: ['大便稀'] } },
+];
+
+/** 聊天气泡展示时剥离重复的长段免责声明（改为输入框上方一条常驻提醒）。 */
+function stripDisclaimer(text: string): string {
+  return text.replace(/\n{2,}【免责声明】[\s\S]*$/, '').trimEnd();
+}
 
 export function Consult() {
   const { warning } = useToaster();
@@ -73,24 +90,8 @@ export function Consult() {
     setMessages((previous) => previous.map((item, index) => (index === previous.length - 1 ? { ...item, ...patch } : item)));
   };
 
-  const sendText = async (rawText: string) => {
-    const text = rawText.trim();
-    if (!text || loading || state.done) return;
-    setInput('');
-    setLoading(true);
-    setToxicWarning('');
-    appendMessage({ role: 'user', content: text });
-
-    const afterUser = applyUserTurn(state, text);
-    const missing = requiredSlots(afterUser);
-    if (missing.length > 0) {
-      const ask = `（还差一项）${missing[0].ask || `请补充：${missing[0].name}`}`;
-      appendMessage({ role: 'assistant', content: formatAskReply(ask), stateSnapshot: afterUser });
-      setState(afterUser);
-      setLoading(false);
-      return;
-    }
-
+  /** 检索 + 组装回复（多轮问诊与补充胶囊共用同一条路径）。 */
+  const runConsult = async (afterUser: ConsultState) => {
     const query = buildRetrieveQuery(afterUser);
     const cache = entityCacheRef.current ?? (await getEntityCache());
     const hints = oralHintsRef.current ?? (await loadOralHints());
@@ -115,7 +116,6 @@ export function Consult() {
         stateSnapshot: { ...afterRetrieve, done: true },
       });
       setState({ ...afterRetrieve, done: true });
-      setLoading(false);
       return;
     }
 
@@ -129,7 +129,7 @@ export function Consult() {
 
     appendMessage({
       role: 'assistant',
-      content: `AI 自证中...\n\n${getDisclaimer()}\n\n在 JSON 结论返回前，不可依据流式片段自行用药。`,
+      content: `AI 自证中...\n\n在 JSON 结论返回前，不可依据流式片段自行用药。`,
       streaming: true,
     });
     let streamed = '';
@@ -180,7 +180,6 @@ export function Consult() {
           stateSnapshot: { ...snapshotBase, done: false },
         });
         setState({ ...snapshotBase, done: false });
-        setLoading(false);
         return;
       }
 
@@ -219,6 +218,48 @@ export function Consult() {
     }
   };
 
+  const sendText = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text || loading || state.done) return;
+    setInput('');
+    setLoading(true);
+    setToxicWarning('');
+    appendMessage({ role: 'user', content: text });
+
+    const afterUser = applyUserTurn(state, text);
+    const missing = requiredSlots(afterUser);
+    if (missing.length > 0) {
+      // 只追问缺失的最核心鉴别点，绝不重复提问已问过（askedSlots）或已采集的槽位。
+      const asked = afterUser.askedSlots ?? [];
+      const target = missing.find((slot) => !asked.includes(slot.key)) ?? missing[0];
+      const ask = `（还差一项）${target.ask || `请补充：${target.name}`}`;
+      appendMessage({ role: 'assistant', content: formatAskReply(ask), stateSnapshot: afterUser });
+      setState({ ...afterUser, askedSlots: [...asked, target.key] });
+      return;
+    }
+
+    await runConsult(afterUser);
+  };
+
+  /** 快捷按钮：直接基于当前症状给出参考辨证（跳过缺失槽位追问）。 */
+  const giveReferenceNow = async () => {
+    if (loading || state.done) return;
+    setLoading(true);
+    setToxicWarning('');
+    await runConsult(state);
+  };
+
+  /** 补充线索胶囊：合并状态后重新检索并更新辨证参考。 */
+  const applySupplement = async (chip: (typeof SUPPLEMENT_CHIPS)[number]) => {
+    if (loading || state.done) return;
+    if (state.slots[chip.slot]?.value_id === chip.value.value_id) return;
+    setLoading(true);
+    setToxicWarning('');
+    const nextState: ConsultState = { ...state, slots: { ...state.slots, [chip.slot]: chip.value } };
+    appendMessage({ role: 'user', content: chip.label });
+    await runConsult(nextState);
+  };
+
   const handleRestart = () => {
     setMessages([]);
     setState(createConsultState(verifyMode));
@@ -227,12 +268,13 @@ export function Consult() {
 
   const matchSlots = state.slots ? Object.keys(state.slots).length : 0;
   const totalMatchSlots = getSlots().filter((slot) => slot.match).length;
+  const missingSlots = requiredSlots(state);
   const llmConfig = getLLMConfig();
   const onlineReady = hasLLMCredentials(llmConfig);
 
   return (
     <div className="flex flex-col h-[calc(100vh-200px)] min-h-[500px]">
-      <div className="flex flex-wrap items-center gap-3 mb-4 p-4 bg-white rounded-xl border border-gray-200">
+      <div className="flex flex-wrap items-center gap-3 mb-4 p-4 rounded-2xl border border-[#e6e3da] bg-white">
         <div className="flex items-center gap-2">
           <span className="badge-primary">多轮问诊</span>
           <select
@@ -255,21 +297,32 @@ export function Consult() {
         {state.done && <button onClick={handleRestart} className="btn-secondary">重新问诊</button>}
       </div>
 
+      {/* 已识别症状胶囊标签 */}
+      {matchSlots > 0 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <span className="text-xs text-gray-500">已识别：</span>
+          {Object.entries(state.slots).map(([key, value]) => (
+            <span key={key} className="rounded-full bg-[#eef2e6] px-2.5 py-1 text-xs font-medium text-primary-700">
+              {value.label}
+            </span>
+          ))}
+        </div>
+      )}
+
       {toxicWarning && (
-        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-red-800 text-sm" role="alert">
+        <div className="mb-4 p-3 rounded-lg border border-red-200 bg-red-50 text-red-800 text-sm" role="alert">
           {toxicWarning}
         </div>
       )}
 
       <div className="flex-1 overflow-y-auto space-y-4 pb-4" ref={messagesEndRef}>
         {messages.length === 0 && (
-          <div className="text-center py-12 text-gray-500">
-            <svg className="w-16 h-16 mx-auto text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" /></svg>
+          <div className="py-12 text-center text-gray-500">
             <p className="text-lg">开始您的问诊</p>
             <p className="mt-1 text-sm">描述您的主要症状，我将按六经/八纲为您辨证参考</p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               {['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'].map(q => (
-                <button key={q} onClick={() => void sendText(q)} className="px-4 py-2 bg-primary-100 text-primary-700 rounded-full text-sm hover:bg-primary-200 transition">
+                <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
                   {q}
                 </button>
               ))}
@@ -280,13 +333,13 @@ export function Consult() {
         {messages.map((msg, i) => (
           <div key={i} className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <div className={`max-w-[75%] rounded-2xl px-4 py-3 ${msg.role === 'user' ? 'bg-primary-600 text-white rounded-br-sm' : 'bg-gray-100 text-gray-900 rounded-bl-sm'}`}>
-              <p className="whitespace-pre-wrap text-sm">{msg.content}</p>
+              <p className="whitespace-pre-wrap text-sm">{stripDisclaimer(msg.content)}</p>
               {msg.streaming && (
                 <span className="inline-block align-middle ml-2 w-4 h-4 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" aria-label="自证中" />
               )}
 
               {msg.stateSnapshot?.six_jing && (
-                <div className="mt-2 p-2 bg-primary-50 rounded text-xs">
+                <div className="mt-2 p-2 rounded bg-primary-50 text-xs">
                   <div><strong>六经：</strong>{msg.stateSnapshot.six_jing}</div>
                   <div><strong>八纲：</strong>表里{msg.stateSnapshot.eight_gang?.biao_li} 寒热{msg.stateSnapshot.eight_gang?.han_re} 虚实{msg.stateSnapshot.eight_gang?.xu_shi} 阴阳{msg.stateSnapshot.eight_gang?.yin_yang}</div>
                   <div><strong>病机：</strong>{msg.stateSnapshot.bingji}</div>
@@ -297,16 +350,16 @@ export function Consult() {
 
               {msg.citations && msg.citations.length > 0 && (
                 <details className="mt-2">
-                  <summary className="text-xs text-gray-500 cursor-pointer">可核验引用 ({msg.citations.length})</summary>
+                  <summary className="cursor-pointer text-xs text-gray-500">可核验引用 ({msg.citations.length})</summary>
                   <div className="mt-1 space-y-1 max-h-60 overflow-y-auto">
                     {msg.citations.map((citation, j) => {
                       const url = citation.matched_hit ? buildCitationUrl(citation.matched_hit) : null;
                       return (
-                        <div key={j} className="text-xs text-gray-600 bg-white/50 p-2 rounded">
+                        <div key={j} className="rounded bg-white/50 p-2 text-xs text-gray-600">
                           {url ? (
-                            <a href={url} className="font-medium text-primary-600 hover:underline">
+                            <Link to={url} className="font-medium text-primary-600 hover:underline">
                               {citation.quote || citation.chunk_id} →
-                            </a>
+                            </Link>
                           ) : (
                             <span className="text-gray-500">引用未通过核验，不提供跳转：{citation.quote || citation.chunk_id}</span>
                           )}
@@ -322,12 +375,12 @@ export function Consult() {
 
               {msg.hits && msg.hits.length > 0 && (
                 <details className="mt-2">
-                  <summary className="text-xs text-gray-500 cursor-pointer">展开检索证据 ({msg.hits.length} 条)</summary>
+                  <summary className="cursor-pointer text-xs text-gray-500">展开检索证据 ({msg.hits.length} 条)</summary>
                   <div className="mt-1 space-y-1 max-h-60 overflow-y-auto">
                     {msg.hits.slice(0, 5).map((hit, j) => (
-                      <div key={j} className="text-xs text-gray-600 bg-white/50 p-2 rounded">
+                      <div key={j} className="rounded bg-white/50 p-2 text-xs text-gray-600">
                         <span className="font-medium">{hit.source}</span> · {hit.heading}{' '}
-                        <a href={buildCitationUrl(hit)} className="text-primary-600 hover:underline">溯源</a>
+                        <Link to={buildCitationUrl(hit)} className="text-primary-600 hover:underline">溯源</Link>
                       </div>
                     ))}
                   </div>
@@ -335,8 +388,27 @@ export function Consult() {
               )}
 
               {msg.verifyWarnings && msg.verifyWarnings.length > 0 && (
-                <div className="mt-2 p-2 bg-yellow-50 border border-yellow-200 rounded text-xs text-yellow-800">
+                <div className="mt-2 p-2 rounded border border-yellow-200 bg-yellow-50 text-xs text-yellow-800">
                   {msg.verifyWarnings.join('\n')}
+                </div>
+              )}
+
+              {/* 出阶段性结果后：补充线索快捷胶囊 */}
+              {msg.role === 'assistant' && msg.hits && msg.hits.length > 0 && !msg.streaming && (
+                <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-gray-400">补充线索：</span>
+                  {SUPPLEMENT_CHIPS.filter((chip) => {
+                    const current = msg.stateSnapshot?.slots?.[chip.slot];
+                    return !current || current.value_id !== chip.value.value_id;
+                  }).map((chip) => (
+                    <button
+                      key={chip.label}
+                      onClick={() => void applySupplement(chip)}
+                      className="rounded-full border border-primary-200 bg-white px-2.5 py-1 text-xs text-primary-700 transition-colors hover:bg-primary-50"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -345,7 +417,11 @@ export function Consult() {
         <div ref={messagesEndRef} />
       </div>
 
-      <div className="border-t border-gray-200 pt-4">
+      <div className="border-t border-[#e6e3da] pt-3">
+        {/* 常驻简洁免责提醒（不再每气泡重复长段声明） */}
+        <p className="mb-2 text-center text-xs text-gray-500">
+          内容仅供学习研究参考，不构成诊断、处方或治疗建议，不可替代执业医师面诊；身体不适请及时线下就医。
+        </p>
         <div className="flex gap-2">
           <textarea
             ref={inputRef}
@@ -361,7 +437,7 @@ export function Consult() {
             placeholder={state.done ? '问诊已结束，点击「重新问诊」开始新咨询' : '描述症状（Enter 发送，Shift+Enter 换行）...'}
             disabled={loading || state.done}
             rows={1}
-            className="flex-1 input resize-none min-h-[48px] max-h-40"
+            className="input resize-none min-h-[48px] max-h-40"
           />
           <button
             onClick={() => void sendText(input)}
@@ -371,9 +447,21 @@ export function Consult() {
             {loading ? '处理中...' : '发送'}
           </button>
         </div>
-        <p className="mt-2 text-xs text-gray-500 text-center">
-          当前轮次：{state.verifyRound} / {verifyMode === 'deep' ? 3 : 1} · 已采集槽位：{matchSlots} / {totalMatchSlots} · {state.done ? '已出结论' : '继续追问'}
-        </p>
+        <div className="mt-2 flex items-center justify-between gap-2 text-xs text-gray-500">
+          <p>
+            对话轮次：{state.turns} · 已采集槽位：{matchSlots} / {totalMatchSlots} · {state.done ? '已出结论' : '继续追问'}
+          </p>
+          {/* 仅当缺失核心鉴别点时提供「直接给出参考辨证」快捷入口 */}
+          {missingSlots.length > 0 && !state.done && (
+            <button
+              onClick={() => void giveReferenceNow()}
+              disabled={loading}
+              className="shrink-0 rounded-full border border-primary-300 bg-primary-50 px-3 py-1 font-medium text-primary-700 transition-colors hover:bg-primary-100 disabled:opacity-50"
+            >
+              直接基于当前症状给出参考辨证
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

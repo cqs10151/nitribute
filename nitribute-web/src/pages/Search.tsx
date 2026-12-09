@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useToaster } from '../components/Toaster';
 import { unifiedSearch, getEntityCache } from '../engine/router';
 import { getSynonyms } from '../engine/contracts';
@@ -240,9 +240,9 @@ function SearchResultCard({ hit, index }: { hit: SearchHit; index: number }) {
           <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
             <span className="px-2 py-0.5 bg-gray-100 rounded">溯源: {hit.loc}</span>
             {hit.chunk_id && (
-              <a href={buildCitationUrl(hit)} className="text-primary-600 hover:underline">
+              <Link to={buildCitationUrl(hit)} className="text-primary-600 hover:underline">
                 原文直达 →
-              </a>
+              </Link>
             )}
             {hit.is_oral_hit && hit.treatment && (
               <span className="px-2 py-0.5 bg-primary-50 text-primary-700 rounded">治法参考：{hit.treatment}</span>

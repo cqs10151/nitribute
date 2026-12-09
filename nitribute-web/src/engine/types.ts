@@ -155,6 +155,10 @@ export interface ConsultState {
   retrieved: SearchHit[];
   round: number;
   verifyRound: number;
+  /** 用户对话轮次：每经过一轮用户输入 +1，禁止永远显示 0/1。 */
+  turns: number;
+  /** 已追问过的槽位 key（绝不重复提问已问过或已采集的槽位）。 */
+  askedSlots?: string[];
   done: boolean;
   verifyMode: 'off' | 'quick' | 'deep';
   six_jing?: string;

@@ -207,7 +207,8 @@ export async function streamChatCompletion(
   }
 }
 
-/** 非流式连通性测试。 */
+/** 非流式连通性测试：先 GET /models；404/405 等不支持 /models 的服务自动降级为
+ *  POST /chat/completions（max_tokens: 1）最小对话验证。保留 CORS/Auth/URL 分类诊断。 */
 export async function testConnection(
   config: LLMConfig,
 ): Promise<{ ok: boolean; error?: string; models?: string[] }> {
@@ -217,14 +218,50 @@ export async function testConnection(
     return { ok: false, error: '请填写 API Key（本地 localhost 模型可留空）' };
   }
 
+  // 探针 1：GET /models（能列出模型是最理想的连通证明）。
   try {
     const resp = await fetchWithRetry(buildModelsUrl(config), {
       method: 'GET',
       headers: { Authorization: `Bearer ${config.api_key || ''}` },
     }, { timeoutMs: 10_000, retries: 1 });
-    const data = await resp.json() as { data?: Array<{ id?: unknown }> };
-    const models = (data.data ?? []).map((m) => String(m.id)).filter(Boolean);
-    return { ok: true, models };
+    if (resp.ok) {
+      const data = await resp.json() as { data?: Array<{ id?: unknown }> };
+      const models = (data.data ?? []).map((m) => String(m.id)).filter(Boolean);
+      return { ok: true, models };
+    }
+    const status = resp.status;
+    // 404/405：该服务不支持 /models（如部分网关仅暴露 chat），降级做最小对话验证。
+    if (status !== 404 && status !== 405) {
+      const errText = await resp.text().catch(() => '');
+      const normalized = normalizeLLMError(new LLMError(`HTTP ${status}: ${errText || resp.statusText}`, 'http', status));
+      return { ok: false, error: normalized.message };
+    }
+  } catch (err) {
+    const normalized = normalizeLLMError(err);
+    // 网络/CORS 类错误直接返回（降级聊天请求同样会失败）。
+    if (normalized.type === 'cors' || normalized.type === 'timeout' || normalized.type === 'auth') {
+      return { ok: false, error: normalized.message };
+    }
+  }
+
+  // 探针 2：POST /chat/completions，max_tokens: 1 最小对话验证。
+  try {
+    const resp = await fetchWithRetry(buildChatUrl(config), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.api_key || ''}`,
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 1,
+      }),
+    }, { timeoutMs: 15_000, retries: 1 });
+    if (resp.ok) return { ok: true };
+    const errText = await resp.text().catch(() => '');
+    const normalized = normalizeLLMError(new LLMError(`HTTP ${resp.status}: ${errText || resp.statusText}`, 'http', resp.status));
+    return { ok: false, error: normalized.message };
   } catch (err) {
     const normalized = normalizeLLMError(err);
     return { ok: false, error: normalized.message };

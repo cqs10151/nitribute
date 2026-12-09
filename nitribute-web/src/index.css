@@ -5,19 +5,20 @@
   --font-sans: "Inter", system-ui, sans-serif;
   --font-serif: "Noto Serif SC", serif;
 
-  --color-primary-50: #fef7ee;
-  --color-primary-100: #fdedd6;
-  --color-primary-200: #fad9ad;
-  --color-primary-300: #f6c075;
-  --color-primary-400: #f2a03d;
-  --color-primary-500: #ee851a;
-  --color-primary-600: #e06b0f;
-  --color-primary-700: #bc510e;
-  --color-primary-800: #964311;
-  --color-primary-900: #783812;
+  /* 品牌色：草本橄榄绿（复刻《循环单词记忆阁》草本米白卡片风） */
+  --color-primary-50: #eef2e6;
+  --color-primary-100: #e3ead9;
+  --color-primary-200: #c9d8b4;
+  --color-primary-300: #a9c183;
+  --color-primary-400: #7f9a55;
+  --color-primary-500: #5f7a42;
+  --color-primary-600: #4e6835;
+  --color-primary-700: #3f5229;
+  --color-primary-800: #354726;
+  --color-primary-900: #2b3a1e;
 
-  --color-surface: #fdfbf7;
-  --color-surface-hover: #f5f0e8;
+  --color-surface: #f8f7f2;
+  --color-surface-hover: #f1efe7;
 }
 
 @layer base {
@@ -63,7 +64,7 @@
     @apply appearance-none bg-no-repeat bg-right pr-10;
   }
   .card {
-    @apply bg-white rounded-xl border border-gray-200 shadow-sm hover:shadow-md transition-shadow duration-200;
+    @apply bg-white rounded-2xl border border-gray-200 shadow-sm hover:shadow-md transition-shadow duration-200;
   }
   .badge,
   .badge-primary,
@@ -75,8 +76,9 @@
   .badge-primary {
     @apply bg-primary-100 text-primary-800;
   }
+  /* 提示/就绪徽章：柔和翡翠绿 */
   .badge-success {
-    @apply bg-green-100 text-green-800;
+    @apply bg-[#ecfdf5] text-[#16a34a];
   }
   .badge-warning {
     @apply bg-yellow-100 text-yellow-800;
@@ -95,7 +97,7 @@
   }
   .scrollbar-thin {
     scrollbar-width: thin;
-    scrollbar-color: theme(--color-gray-300) transparent;
+    scrollbar-color: var(--color-gray-300) transparent;
   }
   .scrollbar-thin::-webkit-scrollbar {
     width: 6px;
@@ -105,7 +107,7 @@
     background: transparent;
   }
   .scrollbar-thin::-webkit-scrollbar-thumb {
-    background-color: theme(--color-gray-300);
+    background-color: var(--color-gray-300);
     border-radius: 3px;
   }
 }
