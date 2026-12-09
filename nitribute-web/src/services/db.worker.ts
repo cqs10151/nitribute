@@ -169,6 +169,14 @@ async function openDeserialize(dbUrl: string, tables: string[], started: number)
   // 注意：知识库必须为 DELETE journal（非 WAL），否则 deserialize 后首次查询会
   // 因尝试打开配套 WAL 文件而报 SQLITE_CANTOPEN。
   const { bytes, cached } = await loadBytes(dbUrl);
+  // 兜底：文件头 bytes[18..19] 是 journal 模式版本号（1=DELETE, 2=WAL）。
+  // WAL 库反序列化后首次查询会尝试打开配套 WAL 文件，静态托管下不存在
+  // → SQLITE_CANTOPEN(14)。构建侧已强制 DELETE，这里再强制改写一次，
+ // 覆盖 IndexedDB 旧缓存等任何来源的字节。
+  if (bytes.length > 20) {
+    bytes[18] = 1;
+    bytes[19] = 1;
+  }
   db = new sqlite3!.oo1.DB(':memory:');
   const ptr = sqlite3!.wasm.allocFromTypedArray(bytes);
   const flags =
