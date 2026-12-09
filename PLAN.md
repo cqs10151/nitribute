@@ -176,10 +176,12 @@ nitribute/
 ### M2 残尾（可并入 M4 前完成）
 | 任务 | 验收标准 |
 |------|----------|
-| M2-5a 部署验证 | 推送后 GitHub Actions 全流程绿（python-eval + web build 双 job）；Pages 线上地址可达、断网可用（SW 缓存生效） |
-| M2-5b 性能报告 | 首启 <2s / 二启 <500ms 实测记录 + Lighthouse PWA 报告归档 |
+| M2-5a 部署验证 | ✅ 2026-12-09 完成：CI 双 job 全绿（run #2），线上 https://cqs10151.github.io/nitribute/ 可达（index/spec/sw/PWA 图标/31MB DB 全 200），base=/nitribute/ 生效 |
+| M2-5b 性能报告 | 首启 <2s / 二启 <500ms 实测记录 + Lighthouse PWA 报告归档（待线上 DevTools 实测） |
 
 > **workflow 位置修正（2026-12-09）**：deploy.yml 已从 `nitribute-web/.github/workflows/` 迁移到仓库根 `.github/workflows/`（GitHub Actions 只识别根级 workflow），并新增 `python-eval` job（check.py + eval.py）作为 web build 前置；`tools/` 决定保留入库。
+
+> **契约 EOL 修复（2026-12-09，CI run #1 失败 → run #2 修复）**：Windows 上 export_spec.py text 模式写出 CRLF，git autocrlf 提交时规范化为 LF，导致 CI 检出字节与 manifest 不符。修复：① write_text 显式 `newline='\n'`；② 重导 8 份 spec+manifest（LF，新 sha256）；③ 新增 `.gitattributes` 全局 `* -text` 禁用 EOL 转换，保证 sha256/字节数校验跨平台一致。发布地址：https://cqs10151.github.io/nitribute/
 
 ---
 
