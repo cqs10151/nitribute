@@ -26,7 +26,10 @@
     @apply antialiased;
   }
   body {
-    @apply bg-surface text-gray-900 font-sans leading-relaxed;
+    /* 正文轻量排版：14px / font-normal / 暖深灰，避免大面积死黑粗体压迫感 */
+    @apply bg-surface font-sans leading-relaxed;
+    font-size: 14px;
+    color: #374151;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
   * {

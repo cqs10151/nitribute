@@ -130,6 +130,27 @@ interface ScoreRow {
   rank?: unknown;
 }
 
+/** 汗出方向互斥词表：检索词命中“无汗”侧时主打“汗出/汗自出/自汗”的条文降权，反之亦然。 */
+const NO_SWEAT_TERMS = ['无汗', '汗不出', '不得汗'];
+const YES_SWEAT_TERMS = ['汗出', '汗自出', '自汗', '自汗出'];
+
+function containsTerm(text: string, term: string, win = 4): boolean {
+  return countOccurrences(text, term, win) > 0;
+}
+
+/** 统计非否定语境下的出现次数（否定实例不计入主导方向判定）。 */
+function countOccurrences(text: string, term: string, win = 4): number {
+  let count = 0;
+  for (let i = 0; ; i++) {
+    const idx = text.indexOf(term, i);
+    if (idx < 0) break;
+    const head = text.slice(Math.max(0, idx - win), idx);
+    if (!RETRIEVE_NEG().some((n) => head.endsWith(n))) count += 1;
+    i = idx;
+  }
+  return count;
+}
+
 export function scoreRow(row: ScoreRow, weighted: Array<[string, number]>): SearchHit | null {
   const source = String(row.source ?? '');
   const heading = String(row.heading ?? '');
@@ -179,6 +200,25 @@ export function scoreRow(row: ScoreRow, weighted: Array<[string, number]>): Sear
   for (const m of body.matchAll(/宜([\u4e00-\u9fa5]{2,6}(?:汤|散|丸))/g)) {
     score += 0.5;
     hitTerms.push(m[1]);
+  }
+
+  // 汗出方向互斥加权：输入“无汗/汗不出”时，含“无汗”条文 +1.5，主打“汗出/自汗”条文 -1.5；
+  // 输入“自汗”方向时反之亦然。按命中次数定主导方向（避免解读里一句
+  // “如果无汗就不是桂枝汤证”式对比说明干扰主导症状判定），确保“无汗”
+  // 检索时麻黄汤类条文稳居桂枝汤之上。
+  const inputNoSweat = weighted.some(([term]) => NO_SWEAT_TERMS.includes(term));
+  const inputYesSweat = weighted.some(([term]) => YES_SWEAT_TERMS.includes(term));
+  if (inputNoSweat || inputYesSweat) {
+    const countNoSweat = NO_SWEAT_TERMS.reduce((sum, term) => sum + countOccurrences(probe, term), 0);
+    const countYesSweat = YES_SWEAT_TERMS.reduce((sum, term) => sum + countOccurrences(probe, term), 0);
+    if (inputNoSweat) {
+      if (countNoSweat > 0 && countNoSweat >= countYesSweat) score += 1.5;
+      if (countYesSweat > countNoSweat) score -= 1.5;
+    }
+    if (inputYesSweat) {
+      if (countYesSweat > 0 && countYesSweat >= countNoSweat) score += 1.5;
+      if (countNoSweat > countYesSweat) score -= 1.5;
+    }
   }
 
   return {

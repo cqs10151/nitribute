@@ -212,6 +212,8 @@ export function buildVerifyProse(data: VerifyOutput): string {
     `病机=${data.bingji}`,
     `候选方证=${data.candidate_formulas.join('、')}`,
     `推理链=${data.reasoning_chain}`,
+    `鉴别=${(data.differential ?? []).map((entry) => `${entry.formula}:${entry.diff_point}/${entry.switch_condition}`).join('；')}`,
+    `自查=${(data.self_check ?? []).join('；')}`,
   ].join('\n');
 }
 
@@ -223,12 +225,16 @@ export function formatVerifiedReply(data: VerifyOutput, citations: Citation[]): 
   if (data.candidate_formulas.length > 0) {
     lines.push(`【候选方证】${data.candidate_formulas.join('、')}`);
   }
-  if (data.differential) {
-    lines.push(`【同症异方鉴别】${data.differential}`);
+  if ((data.differential ?? []).length > 0) {
+    lines.push('【同症异方鉴别】');
+    (data.differential ?? []).forEach((entry, index) => {
+      lines.push(`${index + 1}. ${entry.formula || '对比方'}：${entry.diff_point}${entry.switch_condition ? `｜转方条件：${entry.switch_condition}` : ''}`);
+    });
   }
   if (data.reasoning_chain) lines.push(`【辨证思路】${data.reasoning_chain}`);
-  if (data.self_check) {
-    lines.push(`【自我审视与禁忌边界】${data.self_check}`);
+  if ((data.self_check ?? []).length > 0) {
+    lines.push('【自我审视与禁忌边界】');
+    (data.self_check ?? []).forEach((item, index) => lines.push(`${index + 1}. ${item}`));
   }
   lines.push(`【置信度】${Math.round((data.confidence ?? 0) * 100)}%`);
   if (citations.length > 0) {

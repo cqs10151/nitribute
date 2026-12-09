@@ -181,6 +181,13 @@ export interface EightGang {
   yin_yang: '阴' | '阳' | '未定';
 }
 
+/** 同症异方对比条目（spec/prompts.json output_schema.differential）。 */
+export interface DifferentialEntry {
+  formula: string;
+  diff_point: string;
+  switch_condition: string;
+}
+
 /** AI 自证输出 */
 export interface VerifyOutput {
   six_jing: '太阳' | '阳明' | '少阳' | '太阴' | '少阴' | '厥阴' | '未定';
@@ -188,10 +195,10 @@ export interface VerifyOutput {
   bingji: string;
   candidate_formulas: string[];
   reasoning_chain: string;
-  /** 同症异方鉴别：为什么考虑 A 方，以及如何与易混淆的 B/C 方区分。 */
-  differential?: string;
-  /** 自我审视与禁忌边界：出现哪些相反症状/禁忌情况则需转方。 */
-  self_check?: string;
+  /** 同症异方鉴别：结构化对比条目（最多 3 条），每条含对比方名与核心区别/转方条件。 */
+  differential?: DifferentialEntry[];
+  /** 自我审视与禁忌边界：3 条短要点（每条 ≤ 35 字）。 */
+  self_check?: string[];
   confidence: number;
   needed_slots: string[];
   citations: Citation[];

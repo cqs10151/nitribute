@@ -46,8 +46,8 @@ export function Header() {
   return (
     <header className="sticky top-0 z-40 w-full border-b border-[#e6e3da] bg-white/95 backdrop-blur-sm">
       <nav className="mx-auto max-w-5xl px-4" aria-label="主导航">
-        {/* 桌面端：三段式居中 */}
-        <div className="hidden md:flex h-16 items-center justify-between">
+        {/* 桌面端：三段式居中（h-14 压缩辅助栏占比，让业务内容占视觉重心） */}
+        <div className="hidden md:flex h-14 items-center justify-between">
           {/* 左：圆角绿底图标 + 品牌 + 副标题 */}
           <Link to="/" className="flex items-center gap-2.5" aria-label="致敬倪师 首页">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary-600 text-white shadow-sm">

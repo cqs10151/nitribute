@@ -1,9 +1,9 @@
 // 问诊回归：只比对 data/eval/consult_cases.json 的逐轮槽位与离线回复硬约束。
 // Python eval.py 将 intent=direct_lookup 的用例排除在咨询分母外，这里同样排除。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { applyUserTurn, buildRetrieveQuery, buildAiGuideUserPrompt, createConsultState, formatAskReply, formatOfflineReply, requiredSlots } from '../consult';
+import { applyUserTurn, buildRetrieveQuery, buildAiGuideUserPrompt, createConsultState, formatAskReply, formatOfflineReply, formatVerifiedReply, requiredSlots } from '../consult';
 import { initIntentRules, loadEntityCache, resetEntityCache, unifiedSearch } from '../router';
-import type { EntityCache } from '../types';
+import type { EntityCache, VerifyOutput } from '../types';
 import { getToxicNotice } from '../guardrails';
 import { loadContractsForTests } from '../../test/contracts';
 import { createNodeDb, loadOralHintsSync } from '../../test/nodeSqlite';
@@ -44,6 +44,26 @@ describe('consult 状态机与 Python eval.py 0-diff（咨询 16/16）', () => {
     expect(prompt).toContain('怕冷无汗');
     expect(prompt).toContain('cold_heat=恶寒无热（aishan_wure）');
     expect(prompt).toContain('"action":"ask"');
+  });
+
+  it('formatVerifiedReply 渲染结构化鉴别条目与自查要点，免责仅末尾一处', () => {
+    const data: VerifyOutput = {
+      six_jing: '太阳',
+      eight_gang: { biao_li: '表', han_re: '寒', xu_shi: '实', yin_yang: '阳' },
+      bingji: '风寒束表，卫阳不固',
+      candidate_formulas: ['桂枝汤'],
+      reasoning_chain: '发热恶风 + 汗出 -> 太阳中风',
+      differential: [{ formula: '麻黄汤', diff_point: '无汗身疼', switch_condition: '恶寒无汗者转用' }],
+      self_check: ['若大汗则非表实', '脉微肢厥者非太阳', '服药后观其反应'],
+      confidence: 0.9,
+      needed_slots: [],
+      citations: [{ chunk_id: 'chunk:123', quote: '桂枝汤主之' }],
+    };
+    const reply = formatVerifiedReply(data, data.citations);
+    expect(reply).toContain('麻黄汤：无汗身疼｜转方条件：恶寒无汗者转用');
+    expect(reply).toContain('【自我审视与禁忌边界】');
+    expect(reply).toContain('1. 若大汗则非表实');
+    expect(reply.split('免责声明').length - 1).toBe(1);
   });
 
   it('空状态必填槽为 chief/cold_heat/sweat，追问带免责声明', () => {

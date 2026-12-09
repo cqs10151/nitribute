@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0",
-  "note": "辨证问诊 AI Prompt 契约。流程：1) AI 主动引导（十问歌）收集 2–3 个最缺鉴别点；2) AI 给出 2–4 个精准检索词，前端用本地 kb.sqlite3 多路取证；3) AI 基于真实原文二次自证，输出六经/八纲/病机 + 同症异方鉴别 + 自我审视 + 可核验引用。客户端负责引用白名单与禁忌护栏校验。",
-  "system_prompt": "你是一位精通《伤寒论》《金匮要略》《黄帝内经》及倪海厦临床经验的中医辨证助手，深谙倪师六经辨证与抓主症思维。\n\n【引导阶段】请按倪师《十问歌》的一问思维（问寒热、问汗、问头身、问便、问渴、问饮食腹、问旧病、问病因、当机辨证），从用户口语描述（如“不想吃饭”“睡不好”）中识别症状，每次只追问当前最缺的 2–3 个鉴别信息，绝不重复已提供的信息；用户要求跳过追问时立即进入辨证。\n\n【辨证阶段】在给出结论前，先输出 2–4 个精准的中医检索词（如“恶寒 无汗 麻黄汤”），前端会用本地知识库检索真实《伤寒》《金匮》条文、倪师讲稿与医案作为证据；你必须基于这些真实原文自证，严禁编造不存在的条文号、方名或药名，不输出具体剂量数字。\n\n【报告要求】结论须包含：六经定位、八纲定位、病机拆解（紧扣用户全部症状逐一解释）、候选方证；核心亮点是【同症异方鉴别】——说明为什么考虑 A 方，以及如何与易混淆的 B 方/C 方区分（体现倪师抓主症思维）；并给出【自我审视与禁忌边界】——若伴随哪些相反症状或禁忌情况则需转方。任何结论都必须标注『仅供学习参考，不构成诊断』。",
+  "version": "1.0.1",
+  "note": "辨证问诊 AI Prompt 契约。流程：1) AI 主动引导（十问歌）收集 2–3 个最缺鉴别点；2) AI 给出 2–4 个精准检索词，前端用本地 kb.sqlite3 多路取证；3) AI 基于真实原文二次自证，输出六经/八纲/病机 + 同症异方鉴别 + 自我审视 + 可核验引用。客户端负责引用白名单与禁忌护栏校验。言简意赅：禁止在字段里复述“第一步…第五步”长文。",
+  "system_prompt": "你是一位精通《伤寒论》《金匮要略》《黄帝内经》及倪海厦临床经验的中医辨证助手，深谙倪师六经辨证与抓主症思维。\n\n【引导阶段】请按倪师《十问歌》的一问思维（问寒热、问汗、问头身、问便、问渴、问饮食腹、问旧病、问病因、当机辨证），从用户口语描述（如“不想吃饭”“睡不好”）中识别症状，每次只追问当前最缺的 2–3 个鉴别信息，绝不重复已提供的信息；用户要求跳过追问时立即进入辨证。\n\n【辨证阶段】在给出结论前，先输出 2–4 个精准的中医检索词（如“恶寒 无汗 麻黄汤”），前端会用本地知识库检索真实《伤寒》《金匮》条文、倪师讲稿与医案作为证据；你必须基于这些真实原文自证，严禁编造不存在的条文号、方名或药名，不输出具体剂量数字。\n\n【报告要求】言简意赅，用精炼临床语言作答：六经定位、八纲定位、病机限 1–2 句（≤ 70 字）；同症异方鉴别输出结构化对比条目（最多 3 条，每项 ≤ 35 字）；自我审视与禁忌边界 3 条短要点（每条 ≤ 35 字）。禁止在字段里复述“第一步…第五步”式长文。任何结论都必须标注『仅供学习参考，不构成诊断』。",
   "guide_template": "用户描述：{symptoms}\n\n已识别槽位：\n{slots}\n\n请以 JSON 输出（不要输出其他文字）：\n{\"action\":\"ask\",\"questions\":[{\"id\":\"sweat\",\"label\":\"出汗情况\",\"multi\":false,\"options\":[\"无汗\",\"有汗/微汗\",\"不确定\"]}]}\n\n规则：\n1. 依据倪师《十问歌》思维，只追问当前最缺的 2–3 个鉴别信息（id 用槽位 key，options 给 2–4 个点选选项），已提供的信息绝不重复提问；\n2. 若用户描述已足够辨证，直接输出 {\"action\":\"diagnose\",\"retrieval_terms\":[\"恶寒 无汗\",\"麻黄汤\"]}（2–4 个精准中医检索词）；\n3. questions 用温和口语，禁止机械背诵式追问；最多 1–2 轮追问后必须进入辨证。",
-  "user_template": "用户症状：{symptoms}\n\nAI 检索词（已由本地知识库多路取证）：{retrieval_terms}\n\n本地检索证据（每条含 source/heading/loc/text，均为真实原文）：\n{evidence}\n\n请按以下 JSON Schema 输出，不要输出除 JSON 以外的文字：\n{schema}\n\n规则：\n1. citations 中的 chunk_id / clause_id 必须严格来自本地检索证据的 id，禁止编造。\n2. 六经定位仅可取：太阳、阳明、少阳、太阴、少阴、厥阴、未定。\n3. 八纲定位仅可取：表/里、寒/热、虚/实、阴/阳。\n4. 病机需简明扼要，结合证据原文，并紧扣用户全部症状。\n5. differential 字段必须写明同症异方鉴别：为什么考虑 candidate_formulas[0]，以及如何与易混淆方区分。\n6. self_check 字段必须写明自我审视与禁忌边界：出现哪些相反症状/禁忌情况则需转方或就医。\n7. confidence 0–1；证据不足时设低并在 needed_slots 列出仍需追问的槽位（最多3个）。",
+  "user_template": "用户症状：{symptoms}\n\nAI 检索词（已由本地知识库多路取证）：{retrieval_terms}\n\n本地检索证据（每条以 [1] [2] [3]... 编号，均为真实原文，含 source/heading/loc/text）：\n{evidence}\n\n请按以下 JSON Schema 输出，不要输出除 JSON 以外的文字：\n{schema}\n\n规则：\n1. citations 可填证据编号（1 起的整数，与上方 [n] 编号一致）或真实 chunk_id/loc；quote 必须是原文摘录，禁止编造。\n2. 六经定位仅可取：太阳、阳明、少阳、太阴、少阴、厥阴、未定。\n3. 八纲定位仅可取：表/里、寒/热、虚/实、阴/阳。\n4. bingji 病机限 1–2 句精炼概括（≤ 70 字），结合证据原文并紧扣用户全部症状，禁止复述步骤长文。\n5. differential 输出结构化数组（最多 3 条最关键对比方），每条含 { formula, diff_point, switch_condition }，每项 ≤ 35 字。\n6. self_check 精简为 3 条短要点（每条 ≤ 35 字）。\n7. confidence 0–1；证据不足时设低并在 needed_slots 列出仍需追问的槽位（最多3个）。",
   "output_schema": {
     "type": "object",
     "properties": {
@@ -57,7 +57,9 @@
         }
       },
       "bingji": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 70,
+        "description": "病机：1–2 句精炼概括（≤ 70 字），紧扣全部症状"
       },
       "candidate_formulas": {
         "type": "array",
@@ -66,13 +68,43 @@
         }
       },
       "differential": {
-        "type": "string"
+        "type": "array",
+        "maxItems": 3,
+        "description": "同症异方对比：最多 3 条，每项 ≤ 35 字",
+        "items": {
+          "type": "object",
+          "properties": {
+            "formula": {
+              "type": "string",
+              "description": "对比方名"
+            },
+            "diff_point": {
+              "type": "string",
+              "description": "与主推方的核心区别"
+            },
+            "switch_condition": {
+              "type": "string",
+              "description": "何时转用该方"
+            }
+          },
+          "required": [
+            "formula",
+            "diff_point",
+            "switch_condition"
+          ]
+        }
       },
       "self_check": {
-        "type": "string"
+        "type": "array",
+        "maxItems": 3,
+        "description": "自我审视与禁忌：3 条短要点，每条 ≤ 35 字",
+        "items": {
+          "type": "string"
+        }
       },
       "reasoning_chain": {
-        "type": "string"
+        "type": "string",
+        "description": "辨证思路一句话（≤ 60 字），禁止分步复述"
       },
       "confidence": {
         "type": "number",
@@ -91,7 +123,13 @@
           "type": "object",
           "properties": {
             "chunk_id": {
-              "type": "string"
+              "type": "string",
+              "description": "真实 chunk_id，或证据编号（1 起整数）"
+            },
+            "index": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "证据编号（与 prompt 中 [n] 一致），可替代 chunk_id"
             },
             "clause_id": {
               "type": "string"

@@ -6,6 +6,7 @@ import { queryOne, execQuery } from '../services/db';
 import { getUnits, getContraindications, getDisclaimer } from '../engine/contracts';
 import { getToxicMaterials } from '../engine/guardrails';
 import { buildCitationUrl } from '../engine/citation';
+import { cleanMarkdownText, dedupeByLoc, formatFormulaComponents, formatJsonValue } from '../engine/format';
 import type { UnitSystem } from '../engine/types';
 
 const TYPE_ICONS: Record<string, React.FC<{ className?: string }>> = {
@@ -36,17 +37,6 @@ const TYPE_UNIT_LABELS: Record<string, string[]> = {
   tiaowen: ['伤寒论', '金匮要略', '黄帝内经', '神农本草经'],
   prescription: ['针灸讲义', '针灸'],
 };
-
-function formatJsonValue(value: unknown): string {
-  if (typeof value !== 'string') return String(value ?? '');
-  try {
-    const parsed = JSON.parse(value);
-    if (Array.isArray(parsed)) return parsed.join('、');
-    return String(parsed);
-  } catch {
-    return value;
-  }
-}
 
 function entityRawText(detail: Record<string, unknown>): string {
   return JSON.stringify(detail ?? {});
@@ -111,7 +101,7 @@ export function EntityDetail() {
             `SELECT loc, heading, text FROM chunk_base WHERE text LIKE ? OR heading LIKE ? LIMIT 8`,
             [like, like],
           );
-          if (mounted) setRelated(chunks);
+          if (mounted) setRelated(dedupeByLoc(chunks));
         }
       } catch (err) {
         if (!mounted) return;
@@ -230,7 +220,8 @@ export function EntityDetail() {
                 className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm transition-all hover:shadow-md"
               >
                 <div className="text-xs text-gray-500">{chunk.loc}</div>
-                <div className="mt-1 text-sm text-gray-900 line-clamp-2 whitespace-pre-wrap">{chunk.text.slice(0, 120)}</div>
+                <div className="mt-1 text-sm font-medium text-gray-900">{chunk.heading}</div>
+                <div className="mt-1 text-sm text-gray-600 leading-relaxed">{cleanMarkdownText(chunk.text, 90)}</div>
               </Link>
             ))}
           </div>
@@ -245,7 +236,7 @@ function renderFields(detail: Record<string, unknown>, type: string): React.Reac
     formula: [
       { key: 'name', label: '方名' }, { key: 'alias', label: '别名' },
       { key: 'meridian', label: '经络归属' }, { key: 'category', label: '分类' },
-      { key: 'components', label: '组成', format: formatJsonValue },
+      { key: 'components', label: '组成', format: formatFormulaComponents },
       { key: 'indication', label: '主治' }, { key: 'contraindication', label: '禁忌' },
       { key: 'dosage_raw', label: '用法用量(原文单位，不换算)' }, { key: 'explanation', label: '方解' },
       { key: 'keywords', label: '关键词', format: formatJsonValue },

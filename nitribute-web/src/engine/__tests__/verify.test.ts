@@ -15,6 +15,8 @@ const validOutput: VerifyOutput = {
   bingji: '风寒束表，卫阳不固',
   candidate_formulas: ['桂枝汤'],
   reasoning_chain: '发热恶风 + 汗出 -> 太阳中风',
+  differential: [{ formula: '麻黄汤', diff_point: '无汗身疼 vs 有汗恶风', switch_condition: '恶寒无汗身痛者用麻黄汤' }],
+  self_check: ['若见大汗淋漓则非表实', '脉微肢厥者非太阳', '服药后仍需观其反应'],
   confidence: 0.96,
   needed_slots: [],
   citations: [{ chunk_id: 'chunk:123', clause_id: CLAUSE_ID, quote: '桂枝汤主之' }],
@@ -84,6 +86,59 @@ describe('verify：prompt/JSON/schema/白名单/轮次', () => {
 
     const badConfidence = validateVerifyOutput({ ...validOutput, confidence: 1.2 }, new Set(['chunk:123']), new Set([CLAUSE_ID]));
     expect(badConfidence.ok).toBe(false);
+  });
+
+  it('病机超 70 字按 maxLength 阻断（言简意赅约束）', () => {
+    const longBingji = validateVerifyOutput(
+      { ...validOutput, bingji: '风寒束表，卫阳不固'.repeat(10) },
+      new Set(['chunk:123']),
+      new Set([CLAUSE_ID]),
+    );
+    expect(longBingji.ok).toBe(false);
+    expect(longBingji.reasons.join('\n')).toContain('maxLength');
+  });
+
+  it('differential 结构化数组原样保留，self_check 3 条短要点', () => {
+    const result = validateVerifyOutput(validOutput, new Set(['chunk:123']), new Set([CLAUSE_ID]));
+    expect(result.ok).toBe(true);
+    expect(result.data?.differential).toEqual(validOutput.differential);
+    expect(result.data?.self_check).toHaveLength(3);
+  });
+
+  it('differential/self_check 为字符串时宽容降级为结构化条目，不阻断结论', () => {
+    const result = validateVerifyOutput(
+      { ...validOutput, differential: '麻黄汤：无汗身疼\n桂枝汤：有汗恶风', self_check: '若大汗则非表实\n脉微肢厥者非太阳' },
+      new Set(['chunk:123']),
+      new Set([CLAUSE_ID]),
+    );
+    expect(result.ok).toBe(true);
+    expect(result.warnings.join('\n')).toContain('differential 为字符串');
+    expect(result.data?.differential?.length).toBe(2);
+    expect(result.data?.self_check).toHaveLength(2);
+  });
+
+  it('citations 填证据编号时自动映射回 hits 并核验通过', () => {
+    const result = validateVerifyOutput(
+      { ...validOutput, citations: [{ index: 1, quote: '桂枝汤主之' }] },
+      new Set(['chunk:123']),
+      new Set([CLAUSE_ID]),
+      { evidenceHits: evidence },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.data?.citations).toHaveLength(1);
+    expect(result.data?.citations[0].chunk_id).toBe('chunk:123');
+  });
+
+  it('citations 填越界编号被剔除并告警，不渲染假引用', () => {
+    const result = validateVerifyOutput(
+      { ...validOutput, citations: [{ index: 9, quote: '编造' }] },
+      new Set(['chunk:123']),
+      new Set([CLAUSE_ID]),
+      { evidenceHits: evidence },
+    );
+    expect(result.ok).toBe(true);
+    expect(result.data?.citations).toHaveLength(0);
+    expect(result.warnings.join('\n')).toContain('超出本地证据范围');
   });
 
   it('needsMoreRounds 遵守 confidence>=0.8 且无追问才收敛', () => {

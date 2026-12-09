@@ -1,6 +1,6 @@
 // AI 自证：prompt 组装、JSON 抽取、schema/白名单/禁忌核验（与 spec/prompts.json 对齐）
 import type { BindableValue } from '@sqlite.org/sqlite-wasm';
-import type { Citation, DbExecutor, SearchHit, SlotValue, VerifyOutput } from './types';
+import type { Citation, DbExecutor, DifferentialEntry, SearchHit, SlotValue, VerifyOutput } from './types';
 import { getPrompts, getSlots } from './contracts';
 import { detectDosageOutput, findToxicMaterials, getToxicNotice } from './guardrails';
 import { execQuery } from '../services/db';
@@ -83,6 +83,8 @@ interface SchemaNode {
   items?: SchemaNode;
   minimum?: number;
   maximum?: number;
+  maxLength?: number;
+  maxItems?: number;
 }
 
 function validateNode(value: unknown, schema: SchemaNode, path: string, reasons: string[]): void {
@@ -92,6 +94,10 @@ function validateNode(value: unknown, schema: SchemaNode, path: string, reasons:
   }
   if (schema.type === 'string' && typeof value !== 'string') {
     reasons.push(`${path} 必须是 string`);
+    return;
+  }
+  if (schema.type === 'string' && typeof value === 'string' && schema.maxLength !== undefined && value.length > schema.maxLength) {
+    reasons.push(`${path} 超过 maxLength=${schema.maxLength}`);
     return;
   }
   if (schema.type === 'number') {
@@ -107,6 +113,9 @@ function validateNode(value: unknown, schema: SchemaNode, path: string, reasons:
     if (!Array.isArray(value)) {
       reasons.push(`${path} 必须是 array`);
       return;
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      reasons.push(`${path} 超过 maxItems=${schema.maxItems}`);
     }
     value.forEach((item, index) => validateNode(item, schema.items ?? {}, `${path}[${index}]`, reasons));
     return;
@@ -137,6 +146,26 @@ export interface ValidateResult {
   warnings: string[];
 }
 
+/** 宽容降级：AI 偶发返回字符串形态时，按行拆分为结构化条目，不阻断结论。 */
+function coerceDifferential(value: unknown): DifferentialEntry[] {
+  if (Array.isArray(value)) return value as DifferentialEntry[];
+  if (typeof value !== 'string') return [];
+  return value
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => ({ formula: '', diff_point: line, switch_condition: '' }));
+}
+
+function coerceSelfCheck(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((item) => String(item)).filter(Boolean);
+  if (typeof value !== 'string') return [];
+  return value
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
 /**
  * 校验 LLM 的 VerifyOutput：schema 枚举、引用白名单/数据库存在性、剂量/毒性。
  * 无效引用会被剔除而不是渲染；剂量数字与必填 schema 错误会阻断最终结论。
@@ -145,7 +174,7 @@ export function validateVerifyOutput(
   raw: unknown,
   evidenceWhitelist: Set<string>,
   dbClauseIds: Set<string>,
-  options: { round?: number; maxRounds?: number } = {},
+  options: { round?: number; maxRounds?: number; evidenceHits?: SearchHit[] } = {},
 ): ValidateResult {
   const prompts = getPrompts();
   const reasons: string[] = [];
@@ -154,17 +183,45 @@ export function validateVerifyOutput(
     return { ok: false, data: null, reasons: ['AI 输出不是 JSON 对象'], warnings };
   }
 
-  validateNode(raw, prompts.output_schema as SchemaNode, 'verify_output', reasons);
   const obj = raw as Record<string, unknown>;
+  // differential/self_check 宽容降级：字符串按行拆分，保证 schema 演进不阻断结论。
+  // （先归一再校验，避免字符串形态被误判为 schema 非法而阻断整份结论。）
+  if ('differential' in obj && typeof obj.differential !== 'undefined' && !Array.isArray(obj.differential)) {
+    if (typeof obj.differential === 'string' && obj.differential.trim()) {
+      warnings.push('differential 为字符串，已按行拆分为结构化对比条目');
+    }
+  }
+  if ('self_check' in obj && typeof obj.self_check !== 'undefined' && !Array.isArray(obj.self_check)) {
+    if (typeof obj.self_check === 'string' && obj.self_check.trim()) {
+      warnings.push('self_check 为字符串，已按行拆分为短要点');
+    }
+  }
+  const objForSchema = { ...obj, differential: Array.isArray(obj.differential) ? obj.differential : coerceDifferential(obj.differential), self_check: Array.isArray(obj.self_check) ? obj.self_check : coerceSelfCheck(obj.self_check) };
+  validateNode(objForSchema, prompts.output_schema as SchemaNode, 'verify_output', reasons);
   const citations = Array.isArray(obj.citations) ? obj.citations : [];
   const validCitations: Citation[] = [];
+  const evidenceHits = options.evidenceHits ?? [];
   for (const item of citations) {
     if (!item || typeof item !== 'object') {
       warnings.push('引用条目不是对象，已剔除');
       continue;
     }
-    const citation = item as Partial<Citation>;
-    const chunkId = String(citation.chunk_id ?? '').trim();
+    const citation = item as Partial<Citation> & { index?: number; no?: number; loc?: string };
+    const rawId = citation.chunk_id ?? citation.index ?? citation.no;
+    let chunkId = String(rawId ?? '').trim();
+    // 引用关联修复：AI 可直接填证据编号（1 起，与 prompt 中 [n] 编号一致），
+    // 也可填 chunk_id/loc；编号自动映射回本地证据并核验。
+    if (chunkId && /^\d+$/.test(chunkId)) {
+      const hit = evidenceHits[Number(chunkId) - 1];
+      if (hit?.chunk_id) {
+        chunkId = hit.chunk_id;
+      } else {
+        warnings.push(`引用编号 "${chunkId}" 超出本地证据范围，已剔除`);
+        continue;
+      }
+    } else if (!chunkId && citation.loc && evidenceWhitelist.has(citation.loc)) {
+      chunkId = citation.loc;
+    }
     const clauseId = String(citation.clause_id ?? '').trim();
     if (!chunkId || !evidenceWhitelist.has(chunkId)) {
       warnings.push(`引用 chunk_id "${chunkId}" 不在本地证据白名单，已剔除`);
@@ -195,7 +252,19 @@ export function validateVerifyOutput(
   );
   const reasoning = typeof obj.reasoning_chain === 'string' ? obj.reasoning_chain : '';
   const bingji = typeof obj.bingji === 'string' ? obj.bingji : '';
-  const prose = `${bingji}\n${reasoning}\n${candidateFormulas.join('\n')}\n${String(obj.differential ?? '')}\n${String(obj.self_check ?? '')}`;
+  const differential = (Array.isArray(obj.differential) ? obj.differential : coerceDifferential(obj.differential)).map((entry) => ({
+    formula: String(entry.formula ?? ''),
+    diff_point: String(entry.diff_point ?? ''),
+    switch_condition: String(entry.switch_condition ?? ''),
+  }));
+  const selfCheck = Array.isArray(obj.self_check) ? obj.self_check.map((item) => String(item)) : coerceSelfCheck(obj.self_check);
+  const prose = [
+    bingji,
+    reasoning,
+    candidateFormulas.join('\n'),
+    ...differential.map((entry) => `${entry.formula} ${entry.diff_point} ${entry.switch_condition}`),
+    ...selfCheck,
+  ].join('\n');
   if (detectDosageOutput(prose)) {
     reasons.push('AI 结论/推理中出现剂量数字，违反 no_dosage_output');
   }
@@ -214,8 +283,8 @@ export function validateVerifyOutput(
     bingji,
     candidate_formulas: candidateFormulas,
     reasoning_chain: typeof obj.reasoning_chain === 'string' ? obj.reasoning_chain : '',
-    differential: typeof obj.differential === 'string' ? obj.differential : '',
-    self_check: typeof obj.self_check === 'string' ? obj.self_check : '',
+    differential,
+    self_check: selfCheck,
     confidence: typeof obj.confidence === 'number' && obj.confidence >= 0 && obj.confidence <= 1 ? obj.confidence : 0,
     needed_slots: neededSlots,
     citations: validCitations,

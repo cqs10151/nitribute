@@ -2,6 +2,7 @@
 // 对 data/eval/retrieval_cases.json 逐条运行 Web 版 router，保持与 tools/eval.py 同一断言口径。
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { initIntentRules, loadEntityCache, resetEntityCache, unifiedSearch } from '../router';
+import { scoreRow } from '../retrieve';
 import type { EntityCache, SearchHit } from '../types';
 import { loadOralHints } from '../oral_match';
 import { loadContractsForTests } from '../../test/contracts';
@@ -51,5 +52,33 @@ describe('router.unifiedSearch 与 Python eval.py 0-diff（检索 30/30）', () 
   it('生产 loadOralHints 仍保留浏览器 fetch 入口（仅冒口，不触发网络）', async () => {
     // loadOralHints 在无网络环境会拒绝；这里只验证函数存在且公开。
     expect(typeof loadOralHints).toBe('function');
+  });
+});
+
+describe('scoreRow：汗出方向互斥加权（无汗 vs 自汗）', () => {
+  // 两条都含「恶寒」可命中，区别在汗出方向：无汗条文（麻黄汤证）vs 自汗条文（桂枝汤证）。
+  const noSweatClause = { source: '伤寒论', heading: '无汗而喘', text: '太阳病，恶寒发热，无汗而喘者，「麻黄汤」主之。' };
+  const sweatClause = { source: '伤寒论', heading: '汗出恶风', text: '太阳病，恶寒发热汗出恶风，自汗出者，「桂枝汤」主之。' };
+  const weighted = (extra: string[]): Array<[string, number]> => [['恶寒', 1], ...extra.map((term) => [term, 1] as [string, number])];
+
+  it('输入无汗：含无汗条文 +1.5，主打自汗条文 -1.5，麻黄汤稳居其上', () => {
+    const noSweat = scoreRow(noSweatClause, weighted(['无汗']));
+    const sweat = scoreRow(sweatClause, weighted(['无汗']));
+    expect(noSweat).not.toBeNull();
+    expect(sweat).not.toBeNull();
+    expect(noSweat!.score - sweat!.score).toBeGreaterThanOrEqual(2.9);
+    expect(noSweat!.score).toBeGreaterThan(sweat!.score);
+  });
+
+  it('输入自汗：反之亦然，自汗条文优先于无汗条文', () => {
+    const noSweat = scoreRow(noSweatClause, weighted(['自汗']));
+    const sweat = scoreRow(sweatClause, weighted(['自汗']));
+    expect(sweat!.score).toBeGreaterThan(noSweat!.score);
+  });
+
+  it('含无汗检索词时触发互斥加权（+1.5 叠加基础命中分）', () => {
+    const plain = scoreRow(noSweatClause, weighted([]));
+    const withNoSweat = scoreRow(noSweatClause, weighted(['无汗']));
+    expect(withNoSweat!.score - plain!.score).toBeGreaterThan(2.4);
   });
 });

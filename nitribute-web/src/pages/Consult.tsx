@@ -16,17 +16,12 @@ import { getSlots } from '../engine/contracts';
 import { verifyCitations, buildCitationUrl, type VerifiedCitation } from '../engine/citation';
 import { getLLMConfig, streamChatCompletion, hasLLMCredentials } from '../services/llm';
 import { execQuery } from '../services/db';
-import type { ConsultState, EntityCache, OralHints, SearchHit } from '../engine/types';
+import type { ConsultState, EntityCache, OralHints, SearchHit, VerifyOutput } from '../engine/types';
 import type { LLMMessage } from '../services/llm';
-
-/** 离线模式：症状胶囊按寒热/汗出/口渴/疼痛/二便精神简明分组。 */
-const CHIP_GROUPS: Array<{ label: string; chips: string[] }> = [
-  { label: '寒热', chips: ['恶寒', '发热', '寒热往来'] },
-  { label: '汗出', chips: ['无汗', '自汗'] },
-  { label: '口渴', chips: ['口渴'] },
-  { label: '疼痛', chips: ['头痛', '身痛'] },
-  { label: '二便精神', chips: ['大便异常', '手脚冰凉'] },
-];
+import {
+  CORE_SYMPTOM_CHIPS, EXTRA_SYMPTOM_CHIPS,
+  cleanMarkdownText, stripDisclaimer,
+} from '../engine/format';
 
 const AI_EXAMPLES = ['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'];
 const MAX_GUIDE_ROUNDS = 2;
@@ -71,9 +66,11 @@ export function Consult() {
   const [guideRound, setGuideRound] = useState(0);
   const [aiEvidence, setAiEvidence] = useState<EvidencePack | null>(null);
   const [aiReply, setAiReply] = useState<{ content: string; degraded?: boolean; error?: string } | null>(null);
+  const [aiData, setAiData] = useState<VerifyOutput | null>(null);
   const [citations, setCitations] = useState<VerifiedCitation[]>([]);
   const [loading, setLoading] = useState(false);
   const [toxicWarning, setToxicWarning] = useState('');
+  const [moreChipsOpen, setMoreChipsOpen] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const entityCacheRef = useRef<EntityCache | null>(null);
@@ -164,8 +161,9 @@ export function Consult() {
       if (parsed) {
         const whitelist = new Set(hits.flatMap((hit) => [hit.chunk_id, hit.loc].filter(Boolean)));
         const clauseIds = await collectDbClauseIds();
-        const validation = validateVerifyOutput(parsed, whitelist, clauseIds, { round: 1, maxRounds: 1 });
+        const validation = validateVerifyOutput(parsed, whitelist, clauseIds, { round: 1, maxRounds: 1, evidenceHits: hits });
         if (!validation.ok || !validation.data) {
+          setAiData(null);
           // Schema 非法但已宽容降级：若已有有效文本则展示原文分析
           if (fullText.trim().length > 30) {
             setAiReply({ content: fullText, degraded: true });
@@ -179,6 +177,7 @@ export function Consult() {
           return;
         }
         const data = validation.data;
+        setAiData(data);
         const verifiedCitations = verifyCitations(data.citations, hits, clauseIds);
         const toxicInCandidates = await candidateFormulasToxic(data.candidate_formulas);
         const toxicFromUser = findToxicMaterials(queryText);
@@ -300,12 +299,14 @@ export function Consult() {
     setGuideNote('');
     setGuideRound(0);
     setAiReply(null);
+    setAiData(null);
     setAiEvidence(null);
     setCitations([]);
     setOffline(null);
     setSelectedChips([]);
     setOfflineInput('');
     setToxicWarning('');
+    setMoreChipsOpen(false);
   };
 
   const switchMode = (next: 'off' | 'ai') => {
@@ -367,10 +368,32 @@ export function Consult() {
               </button>
             </div>
             <div className="mt-3 space-y-2">
-              {CHIP_GROUPS.map((group) => (
-                <div key={group.label} className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-gray-400 w-14 shrink-0">{group.label}</span>
-                  {group.chips.map((chip) => {
+              {/* 默认仅一行核心高频症状胶囊，把 60% 首屏空间让给检索结果；更多症状折叠在开关后 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CORE_SYMPTOM_CHIPS.map((chip) => {
+                  const active = selectedChips.includes(chip);
+                  return (
+                    <button
+                      key={chip}
+                      onClick={() => toggleChip(chip)}
+                      className={`rounded-full px-3 py-1 text-sm transition-colors ${active ? 'bg-primary-600 text-white' : 'bg-[#f0efe9] text-gray-700 hover:bg-primary-100'}`}
+                    >
+                      {chip}
+                    </button>
+                  );
+                })}
+                <button
+                  onClick={() => setMoreChipsOpen((open) => !open)}
+                  className="rounded-full px-3 py-1 text-sm text-primary-700 transition-colors hover:bg-primary-100"
+                  aria-expanded={moreChipsOpen}
+                >
+                  更多症状 {moreChipsOpen ? '▴' : '▾'}
+                </button>
+              </div>
+              {moreChipsOpen && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-xs text-gray-400 w-14 shrink-0">更多</span>
+                  {EXTRA_SYMPTOM_CHIPS.map((chip) => {
                     const active = selectedChips.includes(chip);
                     return (
                       <button
@@ -383,7 +406,7 @@ export function Consult() {
                     );
                   })}
                 </div>
-              ))}
+              )}
             </div>
           </section>
 
@@ -421,8 +444,8 @@ export function Consult() {
                         <span className="badge-primary">{hit.source}</span>
                         <h3 className="font-semibold text-gray-900">{hit.heading}</h3>
                       </div>
-                      <div className="border-l-4 border-primary-300 bg-[#f8f7f2] rounded-r-xl p-3 font-serif text-sm leading-relaxed whitespace-pre-wrap mb-2">
-                        {String(hit.text || '').slice(0, 300)}
+                      <div className="border-l-4 border-primary-300 bg-[#f8f7f2] rounded-r-xl p-3 font-serif text-sm leading-relaxed mb-2">
+                        {cleanMarkdownText(String(hit.text || ''), 300)}
                       </div>
                       <Markdown text={String(hit.text || '').slice(300, 700)} />
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-gray-500">
@@ -568,49 +591,79 @@ export function Consult() {
               {/* 全宽现代分栏报告：桌面 lg:grid-cols-12，左 8 核心 / 右 4 证据 */}
               <div className="grid gap-4 lg:grid-cols-12">
                 <div className="space-y-4 lg:col-span-8">
-                  {/* 1. 核心定位卡 */}
+                  {aiData && (
+                    <>
+                  {/* 1. 核心定位卡（结构化数据直接渲染，不再正则反解纯文本） */}
                   <section className="rounded-2xl border border-primary-200 bg-primary-50 p-4">
                     <div className="text-sm font-semibold text-primary-800 mb-2">核心定位</div>
-                    <div className="text-sm text-gray-800">
-                      六经：<strong>{aiReply.content.includes('六经') ? aiReply.content.match(/【六经定位】(\S+)/)?.[1] : '详见原文'}</strong>
+                    <div className="flex flex-wrap items-center gap-1.5 text-sm text-gray-800">
+                      <span>六经：<strong>{aiData.six_jing}</strong></span>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-xs text-primary-700 border border-primary-100">
+                        表里={aiData.eight_gang.biao_li} · 寒热={aiData.eight_gang.han_re} · 虚实={aiData.eight_gang.xu_shi} · 阴阳={aiData.eight_gang.yin_yang}
+                      </span>
                     </div>
-                    <div className="mt-1 text-sm text-gray-700">
-                      病机：{aiReply.content.match(/【病机】([^\n]+)/)?.[1] ?? '详见原文分析'}
-                    </div>
-                    {(aiReply.content.match(/【候选方证】([^\n]+)/)?.[1] ?? '').split('、').filter(Boolean).map((name) => (
-                      <Link key={name} to={`/entity/formula/${encodeURIComponent(name)}`} className="inline-block mt-1 rounded-full bg-white px-2.5 py-0.5 text-xs font-medium text-primary-700 border border-primary-200 hover:bg-primary-100">
-                        {name}
-                      </Link>
-                    ))}
+                    <div className="mt-1 text-sm text-gray-700">病机：{aiData.bingji || '未定'}</div>
+                    {aiData.candidate_formulas.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {aiData.candidate_formulas.map((name) => (
+                          <Link key={name} to={`/entity/formula/${encodeURIComponent(name)}`} className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium text-primary-700 border border-primary-200 hover:bg-primary-100">
+                            {name}
+                          </Link>
+                        ))}
+                      </div>
+                    )}
+                    {aiData.reasoning_chain && (
+                      <div className="mt-2 border-t border-primary-100 pt-1 text-xs text-gray-500">
+                        辨证思路：{aiData.reasoning_chain.length > 80 ? `${aiData.reasoning_chain.slice(0, 80)}…` : aiData.reasoning_chain}
+                      </div>
+                    )}
                   </section>
 
-                  {/* 2. 同症异方鉴别卡 */}
-                  {(() => {
-                    const differential = aiReply.content.match(/【同症异方鉴别】([\s\S]*?)(?=【自我审视|$)/)?.[1];
-                    return differential ? (
-                      <section className="rounded-2xl border border-[#e6e3da] bg-white p-4">
-                        <div className="text-sm font-semibold text-gray-900 mb-1">同症异方对比鉴别</div>
-                        <Markdown text={differential} />
-                      </section>
-                    ) : null;
-                  })()}
+                  {/* 2. 同症异方对比鉴别卡：紧凑对比列表，一眼扫清区别 */}
+                  {(aiData.differential ?? []).length > 0 && (
+                    <section className="rounded-2xl border border-[#e6e3da] bg-white p-4">
+                      <div className="text-sm font-semibold text-gray-900 mb-2">同症异方对比鉴别</div>
+                      <div className="space-y-2">
+                        {(aiData.differential ?? []).map((entry, index) => (
+                          <div key={index} className="flex gap-2 rounded-xl bg-[#f8f7f2] p-2.5">
+                            <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 text-xs font-semibold text-primary-800 border border-primary-100">
+                              {entry.formula || `对比 ${index + 1}`}
+                            </span>
+                            <div className="text-sm leading-relaxed text-gray-700">
+                              {entry.diff_point}
+                              {entry.switch_condition ? <span className="mt-0.5 block text-xs text-gray-500">转方：{entry.switch_condition}</span> : null}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
 
-                  {/* 3. 自我审视与禁忌边界卡（仅核心方药确含附子/乌头时温和提示） */}
-                  {(() => {
-                    const selfCheck = aiReply.content.match(/【自我审视与禁忌边界】([\s\S]*?)(?=【置信度|$)/)?.[1];
-                    return selfCheck ? (
-                      <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                        <div className="text-sm font-semibold text-amber-800 mb-1">自我审视与禁忌边界</div>
-                        <Markdown text={selfCheck} />
-                      </section>
-                    ) : null;
-                  })()}
+                  {/* 3. 自我审视与禁忌边界卡：3 条短要点 */}
+                  {(aiData.self_check ?? []).length > 0 && (
+                    <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+                      <div className="text-sm font-semibold text-amber-800 mb-2">自我审视与禁忌边界</div>
+                      <ul className="space-y-1.5">
+                        {(aiData.self_check ?? []).map((item, index) => (
+                          <li key={index} className="flex gap-2 text-sm leading-relaxed text-amber-900">
+                            <span className="shrink-0">·</span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                    </>
+                  )}
 
-                  {/* AI 原文分析（Markdown 完整渲染，degraded 时为主体） */}
-                  <section className="rounded-2xl border border-[#e6e3da] bg-white p-4">
-                    <div className="text-sm font-semibold text-gray-900 mb-2">AI 辨证分析</div>
-                    <Markdown text={aiReply.content} />
-                  </section>
+                  {/* 纯文本降级：仅当 JSON 解析/校验失败（无结构化数据）时才渲染 Markdown 全文；
+                      结构化卡片成功渲染时绝不重复渲染纯文本版。免责声明统一在页脚一处。 */}
+                  {!aiData && (
+                    <section className="rounded-2xl border border-[#e6e3da] bg-white p-4">
+                      <div className="text-sm font-semibold text-gray-900 mb-2">{aiReply.degraded ? 'AI 辨证分析' : '检索分析'}</div>
+                      <Markdown text={stripDisclaimer(aiReply.content)} />
+                    </section>
+                  )}
 
                   {/* 5. 底部：继续补充折叠输入 */}
                   <details className="rounded-2xl border border-[#e6e3da] bg-white p-4">
@@ -653,21 +706,35 @@ export function Consult() {
                       className="block rounded-2xl border border-[#eef2e6] bg-[#f8f7f2] p-3 transition-colors hover:border-primary-200"
                     >
                       <div className="text-xs text-gray-500">{hit.source} · {hit.heading}</div>
-                      <div className="mt-1 text-sm text-gray-700 line-clamp-2">{String(hit.text || '').slice(0, 100)}</div>
+                      <div className="mt-1 text-sm text-gray-700 line-clamp-2">{cleanMarkdownText(hit.text, 100)}</div>
                     </Link>
                   ))}
-                  {citations.filter((citation) => citation.verified).length > 0 && (
-                    <details className="rounded-2xl border border-[#e6e3da] bg-white p-3">
-                      <summary className="cursor-pointer text-xs text-gray-600">可核验引用 ({citations.filter((citation) => citation.verified).length})</summary>
-                      <div className="mt-2 space-y-1 text-xs text-gray-600">
-                        {citations.filter((citation) => citation.verified).map((citation, index) => (
-                          <div key={index} className="rounded bg-white/50 p-2">
-                            {citation.quote || citation.chunk_id}
+                  {(() => {
+                    const verified = citations.filter((citation) => citation.verified);
+                    return (
+                      <>
+                        {verified.length > 0 && (
+                          <details className="rounded-2xl border border-[#e6e3da] bg-white p-3">
+                            <summary className="cursor-pointer text-xs text-gray-600">可核验引用 ({verified.length})</summary>
+                            <div className="mt-2 space-y-1 text-xs text-gray-600">
+                              {verified.map((citation, index) => (
+                                <div key={index} className="rounded bg-white/50 p-2">
+                                  {citation.quote || citation.chunk_id}
+                                </div>
+                              ))}
+                            </div>
+                          </details>
+                        )}
+                        {/* 消除自相矛盾：结构化辨证成功时不再渲染“本地证据不足”，
+                            无引用仅以中性提示说明，证据卡始终完整展示。 */}
+                        {aiData && verified.length === 0 && (
+                          <div className="rounded-2xl border border-[#e6e3da] bg-white p-3 text-xs leading-relaxed text-gray-500">
+                            AI 未提供可核验引用；上方原文证据卡均可点击查看前后文。
                           </div>
-                        ))}
-                      </div>
-                    </details>
-                  )}
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
