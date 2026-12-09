@@ -25,7 +25,9 @@ def sha256_file(p: Path) -> str:
 
 def write_json(name: str, obj):
     p = SPEC_DIR / name
-    p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # newline="\n"：Windows 下禁止 text 模式把 \n 转成 \r\n。
+    # 契约文件必须全局 LF 字节稳定，否则 sha256/字节数校验在 CI/Linux 检出后必然失败。
+    p.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     return p
 
 

@@ -1,0 +1,12 @@
+# 本仓库的 spec/*.json 契约做 sha256+字节数双重校验（见 spec/manifest.json），
+# 任何平台上的换行符转换都会破坏校验。因此全局禁用 git 的 EOL 规范化：
+# 仓库里存什么字节，检出就是什么字节。
+* -text
+
+# 二进制资产显式标记
+*.png binary
+*.ico binary
+*.svg -text
+*.sqlite3 binary
+*.woff binary
+*.woff2 binary
