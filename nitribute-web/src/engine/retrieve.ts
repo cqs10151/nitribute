@@ -141,20 +141,34 @@ export function scoreRow(row: ScoreRow, weighted: Array<[string, number]>): Sear
   const hitTerms: string[] = [];
   let hitFreq = 0;
   let titleHits = 0;
-  for (const [term] of weighted) {
+  let score = 0;
+  const inputConcepts = new Set<string>(); // 命中的用户输入概念（原词或其同义扩展词命中均算）
+  let currentConcept = '';
+  for (const [term, weight] of weighted) {
     const nBody = body.split(term).length - 1;
     const nHead = heading.split(term).length - 1;
     if (!nBody && !nHead) continue;
     if (nBody && hasNeg(body, term)) continue;
     hitTerms.push(term);
-    hitFreq += nBody + nHead * 2;
-    titleHits += nHead;
+    // 原词权重 1.0，同义扩展词 0.6：真实输入关键词贡献更高
+    score += weight;
+    hitFreq += (nBody + nHead * 2) * weight;
+    titleHits += nHead * weight;
+    if (weight >= 1) {
+      currentConcept = term;
+      if (nBody || nHead) inputConcepts.add(term);
+    } else if (currentConcept && (nBody || nHead)) {
+      inputConcepts.add(currentConcept);
+    }
   }
   if (hitTerms.length === 0) return null;
 
-  let score = new Set(hitTerms).size * 1.0;
   score += Math.min(hitFreq, 10) * 0.15;
   score += Math.min(titleHits, 3) * 0.3;
+  // Coverage Bonus：命中多个独立用户输入概念（如“怕冷”经同义词“恶风/恶寒”命中，
+  // 且同时命中“无汗”）明显加权，让无汗表实的麻黄汤类方证优先浮现。
+  if (inputConcepts.size >= 2) score += 1.2;
+  if (inputConcepts.size >= 3) score += 1.0;
   if (source === '伤寒论' || source === '金匮要略') score += 0.2;
 
   const probe = `${heading} ${body}`;

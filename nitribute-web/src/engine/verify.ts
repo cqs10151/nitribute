@@ -34,13 +34,15 @@ export function buildUserPrompt(
 ): string {
   const prompts = getPrompts();
   const schema = JSON.stringify(prompts.output_schema, null, 2);
-  return prompts.user_template
+  const prompt = prompts.user_template
     .replaceAll('{symptoms}', symptoms)
     .replaceAll('{evidence}', formatEvidence(evidence))
     .replaceAll('{slots}', formatSlots(slots))
     .replaceAll('{round}', String(round))
     .replaceAll('{max_rounds}', String(maxRounds))
-    .replaceAll('{schema}', schema);
+    .replaceAll('{schema}', schema)
+    .replaceAll('{retrieval_terms}', '');
+  return prompt;
 }
 
 export function buildSystemPrompt(): string {

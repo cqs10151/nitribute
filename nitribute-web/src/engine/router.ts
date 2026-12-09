@@ -3,7 +3,7 @@ import type { BindableValue } from '@sqlite.org/sqlite-wasm';
 import type { DbExecutor, EntityCache, IntentRules, OralHints, SearchHit, SearchPlan } from './types';
 import { getIntentRules } from './contracts';
 import { execQuery } from '../services/db';
-import { retrieve } from './retrieve';
+import { retrieve, normalizeForFts } from './retrieve';
 import { FormulaMatcher, loadOralHints } from './oral_match';
 
 export type IntentType =
@@ -67,7 +67,7 @@ export function detectIntent(query: string, entityCache: EntityCache): SearchPla
         target = target.trim();
       }
       if (target) {
-        plans.push({ intent, target, top: 5, meridian });
+        plans.push({ intent, target, top: 5, meridian, rawQuery: q });
         return plans;
       }
     }
@@ -102,14 +102,28 @@ export function detectIntent(query: string, entityCache: EntityCache): SearchPla
   if (Object.values(found).some((arr) => arr.length > 0)) {
     const meridian = detectMeridian(q);
     for (const [entType, names] of Object.entries(found)) {
-      for (const name of names) plans.push({ intent: entType as IntentType, target: name, top: 3, meridian });
+      for (const name of names) plans.push({ intent: entType as IntentType, target: name, top: 3, meridian, rawQuery: q });
     }
-    plans.push({ intent: 'semantic', target: q, top: 8 });
+    plans.push({ intent: 'semantic', target: q, top: 8, rawQuery: q });
     return plans;
   }
 
-  plans.push({ intent: 'semantic', target: q, top: 8 });
+  plans.push({ intent: 'semantic', target: q, top: 8, rawQuery: q });
   return plans;
+}
+
+/** 实体名与用户原始输入的关系分级赋分：精确 20 > 前缀 14 > 包含 11 > 被包含 9 > 别名/FTS 7。 */
+function entityScore(name: string, rawQuery: string): number {
+  if (name === rawQuery) return 20;
+  if (name.startsWith(rawQuery)) return 14;
+  if (name.includes(rawQuery)) return 11;
+  if (rawQuery.includes(name)) return 9;
+  return 7;
+}
+
+/** FTS5 bigram 表达式：必须先 normalizeForFts 转二元组，否则 3 字以上实体永远查不到。 */
+function ftsBigramExpr(t: string): string {
+  return normalizeForFts(t).map((g) => `"${g.replace(/"/g, '')}"`).join(' OR ');
 }
 
 /** 多层召回结构化表：精确 > 前缀/别名 LIKE > Contentless FTS5 bigram。 */
@@ -122,30 +136,31 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
     const keys = ['name', 'original', 'action', 'dosage_raw', 'clinical_notes',
       'nature_category', 'flavor', 'meridians', 'category',
       'historical_notes', 'herb_comparisons', 'nature', 'source_path'];
-    // 层1：精确 name = ?（score 12）> 层2：前缀/别名 LIKE（score 10）> 层3：FTS（score 9）
-    let score = 9;
+    const raw = plan.rawQuery ?? t;
+    // 层1 精确 → 层2 双端 LIKE（%t% 覆盖“六味地黄丸”类包含关键词实体）→ 层3 FTS bigram
     let rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name = ?`, [t]);
-    if (rows.length > 0) {
-      score = 12;
-    } else {
-      rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name LIKE ? OR original LIKE ? LIMIT ?`, [`${t}%`, `%${t}%`, plan.top]);
-      if (rows.length > 0) score = 10;
+    if (rows.length === 0) {
+      rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name LIKE ? OR original LIKE ? LIMIT ?`,
+        [`%${t}%`, `%${t}%`, plan.top * 3]);
     }
     if (rows.length === 0) {
-      const fts = await exec('SELECT rowid FROM herb_fts WHERE herb_fts MATCH ? LIMIT ?', [t, plan.top]);
+      const expr = ftsBigramExpr(t);
+      const fts = await exec('SELECT rowid FROM herb_fts WHERE herb_fts MATCH ? LIMIT ?', [expr, plan.top * 3]);
       if (fts.length) {
         const ids = fts.map((r) => Number(r.rowid));
         rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE rowid IN (${placeholders(ids.length)})`, ids);
       }
     }
-    for (const r of rows) {
+    // 按 name 与用户原始输入的关系分级赋分（精确 20 > 前缀 14 > 包含 11 > 被包含 9 > 别名/FTS 7）
+    const scored = rows.map((r) => ({ r, s: entityScore(str(r, 'name'), raw) })).sort((a, b) => b.s - a.s).slice(0, plan.top);
+    for (const { r, s } of scored) {
       hits.push({
         chunk_id: `herb:${Number(r.rowid)}`,
         source: '中药',
         heading: str(r, 'name'),
         text: str(r, 'action').slice(0, 400),
         loc: str(r, 'source_path') || 'herb',
-        score,
+        score: s,
         type: 'herb',
         entity_refs: JSON.stringify([{ type: 'herb', name: str(r, 'name') }]),
         detail: r,
@@ -154,23 +169,23 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
   } else if (plan.intent === 'formula') {
     const keys = ['name', 'alias', 'meridian', 'category', 'components', 'indication',
       'contraindication', 'dosage_raw', 'explanation', 'keywords', 'oral_profile', 'source_path'];
-    // 层1：精确 name = ?（score 12）> 层2：前缀/别名 LIKE（score 10）> 层3：FTS（score 9）
-    let score = 9;
+    const raw = plan.rawQuery ?? t;
+    // 层1 精确 → 层2 双端 LIKE（name/alias/indication/keywords/components，%t% 覆盖“地黄丸”类）→ 层3 FTS bigram
     let rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name = ?`, [t]);
-    if (rows.length > 0) {
-      score = 12;
-    } else {
-      rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name LIKE ? OR alias LIKE ? LIMIT ?`, [`${t}%`, `%${t}%`, plan.top]);
-      if (rows.length > 0) score = 10;
+    if (rows.length === 0) {
+      rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name LIKE ? OR alias LIKE ? OR indication LIKE ? OR keywords LIKE ? OR components LIKE ? LIMIT ?`,
+        [`%${t}%`, `%${t}%`, `%${t}%`, `%${t}%`, `%${t}%`, plan.top * 3]);
     }
     if (rows.length === 0) {
-      const fts = await exec('SELECT rowid FROM formula_fts WHERE formula_fts MATCH ? LIMIT ?', [t, plan.top]);
+      const expr = ftsBigramExpr(t);
+      const fts = await exec('SELECT rowid FROM formula_fts WHERE formula_fts MATCH ? LIMIT ?', [expr, plan.top * 3]);
       if (fts.length) {
         const ids = fts.map((r) => Number(r.rowid));
         rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE rowid IN (${placeholders(ids.length)})`, ids);
       }
     }
-    for (const r of rows) {
+    const scored = rows.map((r) => ({ r, s: entityScore(str(r, 'name'), raw) })).sort((a, b) => b.s - a.s).slice(0, plan.top);
+    for (const { r, s } of scored) {
       const id = str(r, 'id');
       hits.push({
         chunk_id: `formula:${id}`,
@@ -178,7 +193,7 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
         heading: str(r, 'name'),
         text: str(r, 'indication').slice(0, 400),
         loc: `formula:${id}`,
-        score,
+        score: s,
         type: 'formula',
         entity_refs: JSON.stringify([{ type: 'formula', id, name: str(r, 'name') }]),
         detail: r,
@@ -188,25 +203,22 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
     const keys = ['name', 'meridian', 'attribute', 'description', 'location_raw',
       'needling_raw', 'moxibustion_raw', 'clinical_notes', 'contraindication', 'source_path'];
     const meridian = plan.meridian;
-    // 层1：精确（score 12）> 层2：前缀 LIKE（score 10）> 层3：FTS（score 9）
-    let score = 9;
+    const raw = plan.rawQuery ?? t;
+    // 层1 精确（可带经络过滤）→ 层2 双端 LIKE（%t%）→ 层3 FTS bigram
     let rows: Record<string, unknown>[] = [];
     if (meridian) {
       rows = await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name = ? AND meridian LIKE ?`, [t, `%${meridian}%`]);
     } else {
       rows = await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name = ?`, [t]);
     }
-    if (rows.length > 0) {
-      score = 12;
-    } else {
-      const like = `${t}%`;
+    if (rows.length === 0) {
       rows = meridian
-        ? await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? AND meridian LIKE ? LIMIT ?`, [like, `%${meridian}%`, plan.top])
-        : await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? LIMIT ?`, [like, plan.top]);
-      if (rows.length > 0) score = 10;
+        ? await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? AND meridian LIKE ? LIMIT ?`, [`%${t}%`, `%${meridian}%`, plan.top * 3])
+        : await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? LIMIT ?`, [`%${t}%`, plan.top * 3]);
     }
     if (rows.length === 0) {
-      const fts = await exec('SELECT rowid FROM acupoint_fts WHERE acupoint_fts MATCH ? LIMIT ?', [t, plan.top]);
+      const expr = ftsBigramExpr(t);
+      const fts = await exec('SELECT rowid FROM acupoint_fts WHERE acupoint_fts MATCH ? LIMIT ?', [expr, plan.top * 3]);
       if (fts.length) {
         const ids = fts.map((r) => Number(r.rowid));
         rows = meridian
@@ -214,14 +226,15 @@ export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Prom
           : await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE rowid IN (${placeholders(ids.length)})`, ids);
       }
     }
-    for (const r of rows) {
+    const scored = rows.map((r) => ({ r, s: entityScore(str(r, 'name'), raw) })).sort((a, b) => b.s - a.s).slice(0, plan.top);
+    for (const { r, s } of scored) {
       hits.push({
         chunk_id: `acupoint:${Number(r.rowid)}`,
         source: '穴位',
         heading: str(r, 'name'),
         text: str(r, 'description').slice(0, 400),
         loc: str(r, 'source_path') || 'acupoint',
-        score,
+        score: s,
         type: 'acupoint',
         entity_refs: JSON.stringify([{ type: 'acupoint', name: str(r, 'name') }]),
         detail: r,

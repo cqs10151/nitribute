@@ -2,18 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useToaster } from '../components/Toaster';
 import {
-  createConsultState, applyUserTurn, requiredSlots, buildRetrieveQuery,
-  formatAskReply, formatOfflineReply, formatVerifiedReply, neededSlotAsks,
-  nextVerifyRound, withRetrieved, buildVerifyProse,
+  createConsultState, applyUserTurn, buildRetrieveQuery,
+  formatOfflineReply, formatVerifiedReply, buildAiGuideUserPrompt, buildAiFinalUserPrompt,
+  parseAiGuideStep,
 } from '../engine/consult';
 import { unifiedSearch, getEntityCache } from '../engine/router';
 import { loadOralHints } from '../engine/oral_match';
-import { getEvidenceWhitelist, collectDbClauseIds, validateVerifyOutput, needsMoreRounds, buildSystemPrompt, buildUserPrompt } from '../engine/verify';
-import { runGuardrails, findToxicMaterials, getToxicNotice } from '../engine/guardrails';
+import { collectDbClauseIds, validateVerifyOutput, buildSystemPrompt, extractJsonFromText } from '../engine/verify';
+import { findToxicMaterials, getToxicNotice, getToxicMaterials as getToxicList } from '../engine/guardrails';
 import { getSlots } from '../engine/contracts';
 import { verifyCitations, buildCitationUrl, type VerifiedCitation } from '../engine/citation';
-import { getLLMConfig, streamChatCompletion, parseVerifyOutput, hasLLMCredentials } from '../services/llm';
-import type { ConsultState, EntityCache, OralHints, SearchHit, SlotValue } from '../engine/types';
+import { getLLMConfig, streamChatCompletion, hasLLMCredentials } from '../services/llm';
+import { execQuery } from '../services/db';
+import type { ConsultState, EntityCache, OralHints, SearchHit } from '../engine/types';
 import type { LLMMessage } from '../services/llm';
 
 interface Message {
@@ -23,21 +24,12 @@ interface Message {
   citations?: VerifiedCitation[];
   stateSnapshot?: ConsultState;
   streaming?: boolean;
-  verifyWarnings?: string[];
+  questions?: string[];
+  canSkip?: boolean;
 }
 
-const MAX_FOLLOW_UP_QUESTIONS = 3;
-
-/** 补充线索快捷胶囊：点选后合并状态重新检索（不再重复追问）。 */
-const SUPPLEMENT_CHIPS: Array<{ label: string; slot: string; value: SlotValue }> = [
-  { label: '+ 有汗', slot: 'sweat', value: { value_id: 'youhan', label: '有汗', hit_terms: ['汗出'] } },
-  { label: '+ 无汗', slot: 'sweat', value: { value_id: 'wuhan', label: '无汗', hit_terms: ['无汗'] } },
-  { label: '+ 口渴喜冷', slot: 'thirst', value: { value_id: 'xihengleng', label: '喜冷饮', hit_terms: ['喜冷饮'] } },
-  { label: '+ 不渴', slot: 'thirst', value: { value_id: 'buker', label: '不渴', hit_terms: ['不渴'] } },
-  { label: '+ 头痛身痛', slot: 'pain', value: { value_id: 'shenTeng', label: '身疼', hit_terms: ['身疼'] } },
-  { label: '+ 大便秘', slot: 'urine_stool', value: { value_id: 'dabian_bianmi', label: '大便秘结', hit_terms: ['大便秘'] } },
-  { label: '+ 便溏', slot: 'urine_stool', value: { value_id: 'dabian_sui', label: '大便稀溏', hit_terms: ['大便稀'] } },
-];
+/** 离线模式一键点选的常用症状胶囊。 */
+const SYMPTOM_CHIPS = ['怕冷', '发热', '无汗', '有汗', '寒热往来', '口渴', '胸胁苦满', '手脚冰凉'];
 
 /** 聊天气泡展示时剥离重复的长段免责声明（改为输入框上方一条常驻提醒）。 */
 function stripDisclaimer(text: string): string {
@@ -50,27 +42,20 @@ export function Consult() {
   const [state, setState] = useState<ConsultState>(createConsultState('off'));
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [verifyMode, setVerifyMode] = useState<ConsultState['verifyMode']>('off');
+  const [mode, setMode] = useState<'off' | 'ai'>(('off' as const));
   const [toxicWarning, setToxicWarning] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const entityCacheRef = useRef<EntityCache | null>(null);
   const oralHintsRef = useRef<OralHints | null>(null);
-  const clauseIdsRef = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const [cache, clauseIds, hints] = await Promise.all([
-          getEntityCache(),
-          collectDbClauseIds(),
-          loadOralHints(),
-        ]);
+        const [cache, hints] = await Promise.all([getEntityCache(), loadOralHints()]);
         if (!mounted) return;
         entityCacheRef.current = cache;
-        clauseIdsRef.current = clauseIds;
         oralHintsRef.current = hints;
       } catch (err) {
         if (mounted) warning('问诊资源初始化失败: ' + (err instanceof Error ? err.message : String(err)));
@@ -90,48 +75,54 @@ export function Consult() {
     setMessages((previous) => previous.map((item, index) => (index === previous.length - 1 ? { ...item, ...patch } : item)));
   };
 
-  /** 检索 + 组装回复（多轮问诊与补充胶囊共用同一条路径）。 */
-  const runConsult = async (afterUser: ConsultState) => {
+  /** 判断候选方剂是否确实包含峻烈药材（只对 AI 重点推荐的方查成分，避免召回偶然命中就报警）。 */
+  const candidateFormulasToxic = async (formulaNames: string[]): Promise<string[]> => {
+    const toxic = getToxicList();
+    const found: string[] = [];
+    for (const name of formulaNames.slice(0, 8)) {
+      const row = await execQuery<{ components?: string }>('SELECT components FROM formula WHERE name = ? LIMIT 1', [name]);
+      const components = row[0]?.components ?? '';
+      const hit = toxic.find((material) => components.includes(material));
+      if (hit && !found.includes(hit)) found.push(hit);
+    }
+    return found;
+  };
+
+  /** 离线检索模式：快速症状检索与条文对照，不强行机械追问。 */
+  const runOffline = async (afterUser: ConsultState) => {
     const query = buildRetrieveQuery(afterUser);
     const cache = entityCacheRef.current ?? (await getEntityCache());
     const hints = oralHintsRef.current ?? (await loadOralHints());
     const hits = await unifiedSearch(query, 8, cache, { hints });
-    const afterRetrieve = withRetrieved(nextVerifyRound(afterUser), hits);
-    setState(afterRetrieve);
+    const reply = formatOfflineReply(afterUser, hits, query);
+    appendMessage({ role: 'assistant', content: reply, hits, stateSnapshot: { ...afterUser, done: true } });
+    setState({ ...afterUser, done: true });
+  };
 
-    const hitText = hits.map((hit) => `${hit.heading}\n${hit.text}`).join('\n');
-    const toxicFromEvidence = findToxicMaterials(hitText);
-    if (toxicFromEvidence.length > 0) setToxicWarning(getToxicNotice());
-
+  /** AI 辨证模式 Step2/3：检索词 → 本地多路取证 → AI 基于真实原文自证。 */
+  const runAiDiagnose = async (afterUser: ConsultState, retrievalTerms: string[]) => {
+    const evidenceQuery = retrievalTerms.filter(Boolean).join(' ') || afterUser.chief || buildRetrieveQuery(afterUser);
+    const cache = entityCacheRef.current ?? (await getEntityCache());
+    const hints = oralHintsRef.current ?? (await loadOralHints());
+    const hits = await unifiedSearch(evidenceQuery, 8, cache, { hints });
     const config = getLLMConfig();
-    const onlineReady = hasLLMCredentials(config);
-    if (verifyMode === 'off' || !onlineReady) {
-      const reply = formatOfflineReply(afterRetrieve, hits, query);
+    if (!hasLLMCredentials(config)) {
+      const reply = formatOfflineReply(afterUser, hits, evidenceQuery);
       appendMessage({
         role: 'assistant',
-        content: verifyMode !== 'off' && !onlineReady
-          ? `${reply}\n\n【在线自证降级】未配置可用 LLM；已退回本地检索模式。`
-          : reply,
+        content: `${reply}\n\n【AI 辨证降级】未配置可用 LLM；已退回本地检索模式。`,
         hits,
-        stateSnapshot: { ...afterRetrieve, done: true },
+        stateSnapshot: { ...afterUser, done: true },
       });
-      setState({ ...afterRetrieve, done: true });
+      setState({ ...afterUser, done: true });
       return;
     }
 
-    const whitelist = getEvidenceWhitelist(hits);
-    const clauseIds = clauseIdsRef.current ?? (await collectDbClauseIds());
-    const maxRounds = verifyMode === 'deep' ? 3 : 1;
     const llmMessages: LLMMessage[] = [
       { role: 'system', content: buildSystemPrompt() },
-      { role: 'user', content: buildUserPrompt(afterRetrieve.chief || query, hits, afterRetrieve.slots, afterRetrieve.verifyRound, maxRounds) },
+      { role: 'user', content: buildAiFinalUserPrompt(afterUser.chief || evidenceQuery, hits, retrievalTerms) },
     ];
-
-    appendMessage({
-      role: 'assistant',
-      content: `AI 自证中...\n\n在 JSON 结论返回前，不可依据流式片段自行用药。`,
-      streaming: true,
-    });
+    appendMessage({ role: 'assistant', content: 'AI 正在基于本地经典原文自证...', streaming: true });
     let streamed = '';
     try {
       const fullText = await streamChatCompletion(config, llmMessages, {
@@ -140,81 +131,84 @@ export function Consult() {
           updateLastMessage({ content: streamed });
         },
       });
-
-      const parsed = parseVerifyOutput(fullText);
-      if (!parsed) throw new Error('LLM 未返回可解析 JSON；已退回本地检索结果。');
-      const validation = validateVerifyOutput(parsed, whitelist, clauseIds, { round: afterRetrieve.verifyRound, maxRounds });
+      const parsed = extractJsonFromText(fullText);
+      if (!parsed) throw new Error('AI 未返回可解析 JSON；已退回本地检索结果。');
+      const whitelist = new Set(hits.flatMap((hit) => [hit.chunk_id, hit.loc].filter(Boolean)));
+      const clauseIds = await collectDbClauseIds();
+      const validation = validateVerifyOutput(parsed, whitelist, clauseIds, { round: 1, maxRounds: 1 });
       if (!validation.ok || !validation.data) {
         throw new Error(validation.reasons.join('；') || 'AI 自证输出非法；已退回本地检索结果。');
       }
-
       const data = validation.data;
-      const generatedProse = buildVerifyProse(data);
-      const allowedQuotes = data.citations.map((citation) => citation.quote).filter(Boolean);
-      const guardrails = runGuardrails(data.citations, whitelist, clauseIds, generatedProse, { allowQuotes: allowedQuotes });
-      if (!guardrails.ok) throw new Error(guardrails.errors.join('；'));
-
       const verifiedCitations = verifyCitations(data.citations, hits, clauseIds);
-      const toxicMaterials = [...new Set([...toxicFromEvidence, ...(data._toxic_materials ?? [])])];
-      if (toxicMaterials.length > 0) setToxicWarning(getToxicNotice());
-
-      const snapshotBase: ConsultState = {
-        ...afterRetrieve,
-        ...data,
-        toxic_materials: toxicMaterials,
-        verifyError: '',
-      };
-
-      if (verifyMode === 'deep' && data.needed_slots.length > 0 && needsMoreRounds(data, afterRetrieve.verifyRound, maxRounds)) {
-        const asks = neededSlotAsks(data.needed_slots);
-        const askText = asks.length > 0
-          ? `【证据不足，仍需追问】${asks.join(' ')}`
-          : `【证据不足】置信度仅 ${Math.round(data.confidence * 100)}%，请继续补充四诊信息。`;
-        appendMessage({ role: 'assistant', content: formatAskReply(askText) });
-        updateLastMessage({
-          content: formatAskReply(askText),
-          hits,
-          citations: [],
-          streaming: false,
-          verifyWarnings: validation.warnings,
-          stateSnapshot: { ...snapshotBase, done: false },
-        });
-        setState({ ...snapshotBase, done: false });
-        return;
+      const toxicInCandidates = await candidateFormulasToxic(data.candidate_formulas);
+      const toxicFromUser = findToxicMaterials(afterUser.chief);
+      if (toxicInCandidates.length > 0 || toxicFromUser.length > 0) {
+        setToxicWarning(getToxicNotice());
       }
-
-      let reply = formatVerifiedReply(data, verifiedCitations.filter((citation) => citation.verified));
-      if (verifyMode === 'quick' && data.needed_slots.length > 0) {
-        const note = `【证据不足】快速模式只核验 1 轮，仍需追问：${data.needed_slots.slice(0, MAX_FOLLOW_UP_QUESTIONS).join('、')}；深度模式可继续追问。`;
-        reply = reply.includes('【免责声明】')
-          ? reply.replace('【免责声明】', `${note}\n\n【免责声明】`)
-          : `${reply}\n\n${note}`;
-      }
-
-      const finalState: ConsultState = { ...snapshotBase, done: true };
+      const finalState: ConsultState = { ...afterUser, done: true, ...data, toxic_materials: [...toxicInCandidates, ...toxicFromUser] };
       updateLastMessage({
-        content: reply,
+        content: formatVerifiedReply(data, verifiedCitations.filter((citation) => citation.verified)),
         hits,
         citations: verifiedCitations,
         streaming: false,
-        verifyWarnings: validation.warnings,
         stateSnapshot: finalState,
       });
       setState(finalState);
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      const fallback = formatOfflineReply(afterRetrieve, hits, query);
+      const fallback = formatOfflineReply(afterUser, hits, evidenceQuery);
       updateLastMessage({
-        content: `${fallback}\n\n【在线自证降级】${reason}`,
+        content: `${fallback}\n\n【AI 辨证降级】${reason}`,
         hits,
-        citations: [],
         streaming: false,
-        stateSnapshot: { ...afterRetrieve, done: true, verifyError: reason },
+        stateSnapshot: { ...afterUser, done: true },
       });
-      setState({ ...afterRetrieve, done: true, verifyError: reason });
-      warning('AI 自证失败，已退回本地检索模式');
-    } finally {
-      setLoading(false);
+      setState({ ...afterUser, done: true });
+      warning('AI 辨证失败，已退回本地检索模式');
+    }
+  };
+
+  /** AI 引导 Step1：用户首句 → AI 识别口语并温和追问最缺的 2–3 个鉴别点（或直接给检索词）。 */
+  const runAiGuide = async (afterUser: ConsultState, userText: string, forceDiagnose = false) => {
+    const config = getLLMConfig();
+    if (!hasLLMCredentials(config)) {
+      await runOffline(afterUser);
+      return;
+    }
+    const llmMessages: LLMMessage[] = [
+      { role: 'system', content: buildSystemPrompt() },
+      { role: 'user', content: buildAiGuideUserPrompt(userText, afterUser.slots) },
+    ];
+    appendMessage({ role: 'assistant', content: forceDiagnose ? '正在直接辨证...' : 'AI 正在了解您的症状...', streaming: true });
+    let streamed = '';
+    try {
+      const fullText = await streamChatCompletion(config, llmMessages, {
+        onChunk: (delta) => {
+          streamed += delta;
+          updateLastMessage({ content: streamed });
+        },
+      });
+      const step = parseAiGuideStep(fullText);
+      updateLastMessage({ streaming: false });
+      if (!step) {
+        // AI 输出不可解析时降级为本地检索，避免卡在“处理中...”。
+        const fallback = formatOfflineReply(afterUser, [], buildRetrieveQuery(afterUser));
+        updateLastMessage({ content: `${fallback}\n\n【AI 引导解析失败】已退回本地检索模式。` });
+        setState({ ...afterUser, done: true });
+        return;
+      }
+      if (step.action === 'ask' && step.questions && step.questions.length > 0) {
+        updateLastMessage({ content: `【AI 引导】${step.questions.join(' / ')}`, questions: step.questions, canSkip: true });
+        setState(afterUser);
+        return;
+      }
+      const terms = step.retrieval_terms ?? [];
+      await runAiDiagnose(afterUser, terms);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      updateLastMessage({ streaming: false, content: `【AI 引导失败】${reason}\n\n可点击「跳过追问，立即辨证」直接进入本地检索。`, canSkip: true });
+      warning('AI 引导失败：' + reason);
     }
   };
 
@@ -225,75 +219,93 @@ export function Consult() {
     setLoading(true);
     setToxicWarning('');
     appendMessage({ role: 'user', content: text });
-
     const afterUser = applyUserTurn(state, text);
-    const missing = requiredSlots(afterUser);
-    if (missing.length > 0) {
-      // 只追问缺失的最核心鉴别点，绝不重复提问已问过（askedSlots）或已采集的槽位。
-      const asked = afterUser.askedSlots ?? [];
-      const target = missing.find((slot) => !asked.includes(slot.key)) ?? missing[0];
-      const ask = `（还差一项）${target.ask || `请补充：${target.name}`}`;
-      appendMessage({ role: 'assistant', content: formatAskReply(ask), stateSnapshot: afterUser });
-      setState({ ...afterUser, askedSlots: [...asked, target.key] });
-      return;
+    setState(afterUser);
+    try {
+      if (mode === 'off') {
+        await runOffline(afterUser);
+      } else {
+        await runAiGuide(afterUser, text);
+      }
+    } finally {
+      setLoading(false);
     }
-
-    await runConsult(afterUser);
   };
 
-  /** 快捷按钮：直接基于当前症状给出参考辨证（跳过缺失槽位追问）。 */
-  const giveReferenceNow = async () => {
+  /** 跳过追问，立即辨证（彻底修复旧版按钮卡在“处理中...”：走本地检索 + AI 自证，任何分支都复位 loading）。 */
+  const skipToDiagnose = async () => {
     if (loading || state.done) return;
     setLoading(true);
     setToxicWarning('');
-    await runConsult(state);
+    appendMessage({ role: 'user', content: '（跳过追问，立即辨证）' });
+    try {
+      const terms = [buildRetrieveQuery(state)].filter((t) => t && t !== '不适');
+      await runAiDiagnose(state, terms);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  /** 补充线索胶囊：合并状态后重新检索并更新辨证参考。 */
-  const applySupplement = async (chip: (typeof SUPPLEMENT_CHIPS)[number]) => {
+  /** 补充线索胶囊：合并状态后重新检索。 */
+  const applySupplement = async (chip: { label: string; slot: string; value: NonNullable<ConsultState['slots'][string]> }) => {
     if (loading || state.done) return;
     if (state.slots[chip.slot]?.value_id === chip.value.value_id) return;
     setLoading(true);
     setToxicWarning('');
     const nextState: ConsultState = { ...state, slots: { ...state.slots, [chip.slot]: chip.value } };
     appendMessage({ role: 'user', content: chip.label });
-    await runConsult(nextState);
+    setState(nextState);
+    try {
+      if (mode === 'off') {
+        await runOffline(nextState);
+      } else {
+        const terms = [buildRetrieveQuery(nextState)].filter((t) => t && t !== '不适');
+        await runAiDiagnose(nextState, terms);
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleRestart = () => {
     setMessages([]);
-    setState(createConsultState(verifyMode));
+    setState(createConsultState(mode));
     setToxicWarning('');
+  };
+
+  const switchMode = (next: 'off' | 'ai') => {
+    setMode(next);
+    handleRestart();
   };
 
   const matchSlots = state.slots ? Object.keys(state.slots).length : 0;
   const totalMatchSlots = getSlots().filter((slot) => slot.match).length;
-  const missingSlots = requiredSlots(state);
   const llmConfig = getLLMConfig();
   const onlineReady = hasLLMCredentials(llmConfig);
 
   return (
     <div className="flex flex-col h-[calc(100vh-200px)] min-h-[500px]">
-      <div className="flex flex-wrap items-center gap-3 mb-4 p-4 rounded-2xl border border-[#e6e3da] bg-white">
-        <div className="flex items-center gap-2">
-          <span className="badge-primary">多轮问诊</span>
-          <select
-            value={verifyMode}
-            onChange={e => setVerifyMode(e.target.value as ConsultState['verifyMode'])}
-            className="input px-3 py-1.5 text-sm w-auto"
+      {/* 双模式切换胶囊（去掉令人困惑的三档下拉） */}
+      <div className="mb-4 flex flex-wrap items-center gap-3 p-4 rounded-2xl border border-[#e6e3da] bg-white">
+        <div className="inline-flex rounded-full border border-[#e5e3da] bg-[#f0efe9] p-1">
+          <button
+            onClick={() => switchMode('off')}
+            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${mode === 'off' ? 'bg-white text-primary-700 shadow-sm' : 'text-gray-600'}`}
           >
-            <option value="off">离线模式</option>
-            <option value="quick">快速自证（1轮）</option>
-            <option value="deep">深度核验（3轮）</option>
-          </select>
+            离线检索
+          </button>
+          <button
+            onClick={() => switchMode('ai')}
+            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${mode === 'ai' ? 'bg-white text-primary-700 shadow-sm' : 'text-gray-600'}`}
+          >
+            AI 辨证
+          </button>
         </div>
+        <span className="text-xs text-gray-500">
+          {mode === 'off' ? '快速症状检索与条文对照' : 'AI 主动引导 · 本地真实原文取证 · 同症异方鉴别'}
+        </span>
         <div className="flex-1" />
-        {verifyMode !== 'off' && !onlineReady && (
-          <span className="badge-warning">未配置 LLM，将降级为离线检索</span>
-        )}
-        {verifyMode !== 'off' && onlineReady && (
-          <span className="badge-success">在线自证已就绪</span>
-        )}
+        {!onlineReady && mode === 'ai' && <span className="badge-warning">未配置 LLM，AI 模式将降级为离线检索</span>}
         {state.done && <button onClick={handleRestart} className="btn-secondary">重新问诊</button>}
       </div>
 
@@ -310,7 +322,7 @@ export function Consult() {
       )}
 
       {toxicWarning && (
-        <div className="mb-4 p-3 rounded-lg border border-red-200 bg-red-50 text-red-800 text-sm" role="alert">
+        <div className="mb-4 p-3 rounded-lg border border-amber-200 bg-amber-50 text-amber-800 text-sm" role="alert">
           {toxicWarning}
         </div>
       )}
@@ -319,13 +331,21 @@ export function Consult() {
         {messages.length === 0 && (
           <div className="py-12 text-center text-gray-500">
             <p className="text-lg">开始您的问诊</p>
-            <p className="mt-1 text-sm">描述您的主要症状，我将按六经/八纲为您辨证参考</p>
+            <p className="mt-1 text-sm">
+              {mode === 'off' ? '点选常用症状或直接输入，输出加权排序后的经典条文与候选方证' : '描述您的症状，AI 将按十问歌温和引导并基于真实原文辨证'}
+            </p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
-              {['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'].map(q => (
-                <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
-                  {q}
-                </button>
-              ))}
+              {mode === 'off'
+                ? SYMPTOM_CHIPS.map((q) => (
+                    <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
+                      {q}
+                    </button>
+                  ))
+                : ['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'].map((q) => (
+                    <button key={q} onClick={() => void sendText(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 transition-colors hover:bg-primary-200">
+                      {q}
+                    </button>
+                  ))}
             </div>
           </div>
         )}
@@ -335,7 +355,7 @@ export function Consult() {
             <div className={`max-w-[75%] rounded-2xl px-4 py-3 ${msg.role === 'user' ? 'bg-primary-600 text-white rounded-br-sm' : 'bg-gray-100 text-gray-900 rounded-bl-sm'}`}>
               <p className="whitespace-pre-wrap text-sm">{stripDisclaimer(msg.content)}</p>
               {msg.streaming && (
-                <span className="inline-block align-middle ml-2 w-4 h-4 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" aria-label="自证中" />
+                <span className="inline-block align-middle ml-2 w-4 h-4 border-2 border-primary-500 border-t-transparent rounded-full animate-spin" aria-label="处理中" />
               )}
 
               {msg.stateSnapshot?.six_jing && (
@@ -387,29 +407,14 @@ export function Consult() {
                 </details>
               )}
 
-              {msg.verifyWarnings && msg.verifyWarnings.length > 0 && (
-                <div className="mt-2 p-2 rounded border border-yellow-200 bg-yellow-50 text-xs text-yellow-800">
-                  {msg.verifyWarnings.join('\n')}
-                </div>
-              )}
-
-              {/* 出阶段性结果后：补充线索快捷胶囊 */}
-              {msg.role === 'assistant' && msg.hits && msg.hits.length > 0 && !msg.streaming && (
-                <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs text-gray-400">补充线索：</span>
-                  {SUPPLEMENT_CHIPS.filter((chip) => {
-                    const current = msg.stateSnapshot?.slots?.[chip.slot];
-                    return !current || current.value_id !== chip.value.value_id;
-                  }).map((chip) => (
-                    <button
-                      key={chip.label}
-                      onClick={() => void applySupplement(chip)}
-                      className="rounded-full border border-primary-200 bg-white px-2.5 py-1 text-xs text-primary-700 transition-colors hover:bg-primary-50"
-                    >
-                      {chip.label}
-                    </button>
-                  ))}
-                </div>
+              {/* AI 引导追问后：跳过按钮 */}
+              {msg.canSkip && !state.done && (
+                <button
+                  onClick={() => void skipToDiagnose()}
+                  className="mt-3 rounded-full border border-primary-300 bg-primary-50 px-3 py-1.5 text-xs font-medium text-primary-700 transition-colors hover:bg-primary-100"
+                >
+                  跳过追问，立即辨证
+                </button>
               )}
             </div>
           </div>
@@ -418,13 +423,12 @@ export function Consult() {
       </div>
 
       <div className="border-t border-[#e6e3da] pt-3">
-        {/* 常驻简洁免责提醒（不再每气泡重复长段声明） */}
+        {/* 常驻简洁免责提醒 */}
         <p className="mb-2 text-center text-xs text-gray-500">
           内容仅供学习研究参考，不构成诊断、处方或治疗建议，不可替代执业医师面诊；身体不适请及时线下就医。
         </p>
         <div className="flex gap-2">
           <textarea
-            ref={inputRef}
             id="consult-input"
             value={input}
             onChange={e => setInput(e.target.value)}
@@ -447,21 +451,9 @@ export function Consult() {
             {loading ? '处理中...' : '发送'}
           </button>
         </div>
-        <div className="mt-2 flex items-center justify-between gap-2 text-xs text-gray-500">
-          <p>
-            对话轮次：{state.turns} · 已采集槽位：{matchSlots} / {totalMatchSlots} · {state.done ? '已出结论' : '继续追问'}
-          </p>
-          {/* 仅当缺失核心鉴别点时提供「直接给出参考辨证」快捷入口 */}
-          {missingSlots.length > 0 && !state.done && (
-            <button
-              onClick={() => void giveReferenceNow()}
-              disabled={loading}
-              className="shrink-0 rounded-full border border-primary-300 bg-primary-50 px-3 py-1 font-medium text-primary-700 transition-colors hover:bg-primary-100 disabled:opacity-50"
-            >
-              直接基于当前症状给出参考辨证
-            </button>
-          )}
-        </div>
+        <p className="mt-2 text-center text-xs text-gray-500">
+          对话轮次：{state.turns} · 已采集槽位：{matchSlots} / {totalMatchSlots} · {state.done ? '已出结论' : '继续追问'}
+        </p>
       </div>
     </div>
   );

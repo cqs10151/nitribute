@@ -160,7 +160,7 @@ export interface ConsultState {
   /** 已追问过的槽位 key（绝不重复提问已问过或已采集的槽位）。 */
   askedSlots?: string[];
   done: boolean;
-  verifyMode: 'off' | 'quick' | 'deep';
+  verifyMode: 'off' | 'ai';
   six_jing?: string;
   eight_gang?: EightGang;
   bingji?: string;
@@ -187,6 +187,10 @@ export interface VerifyOutput {
   bingji: string;
   candidate_formulas: string[];
   reasoning_chain: string;
+  /** 同症异方鉴别：为什么考虑 A 方，以及如何与易混淆的 B/C 方区分。 */
+  differential?: string;
+  /** 自我审视与禁忌边界：出现哪些相反症状/禁忌情况则需转方。 */
+  self_check?: string;
   confidence: number;
   needed_slots: string[];
   citations: Citation[];
@@ -223,4 +227,6 @@ export interface SearchPlan {
   top: number;
   meridian?: string;
   source?: string;
+  /** 用户原始输入：结构化命中按 name 与 rawQuery 的关系分级赋分（精确 20 > 前缀 14 > 包含 11 > 被包含 9 > 别名/FTS 7）。 */
+  rawQuery?: string;
 }

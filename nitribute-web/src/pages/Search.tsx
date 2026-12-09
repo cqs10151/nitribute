@@ -4,6 +4,7 @@ import { useToaster } from '../components/Toaster';
 import { unifiedSearch, getEntityCache } from '../engine/router';
 import { getSynonyms } from '../engine/contracts';
 import { buildCitationUrl } from '../engine/citation';
+import { execQuery } from '../services/db';
 import type { EntityCache, SearchHit } from '../engine/types';
 
 const TYPE_LABELS: Record<string, string> = {
@@ -12,10 +13,119 @@ const TYPE_LABELS: Record<string, string> = {
 };
 const TYPE_COLORS: Record<string, string> = {
   herb: 'bg-green-100 text-green-800', formula: 'bg-red-100 text-red-800',
-  acupoint: 'bg-yellow-100 text-yellow-800', prescription: 'bg-purple-100 text-purple-800',
-  tiaowen: 'bg-blue-100 text-blue-800', case: 'bg-gray-100 text-gray-800',
+  acupoint: 'bg-amber-100 text-amber-800', prescription: 'bg-purple-100 text-purple-800',
+  tiaowen: 'bg-sky-100 text-sky-800', case: 'bg-gray-100 text-gray-800',
   chunk: 'bg-gray-100 text-gray-800',
 };
+
+interface BrowseItem {
+  id: string;
+  name: string;
+  meta: string;
+  url: string;
+}
+interface BrowseCategory {
+  key: string;
+  label: string;
+  count: number;
+}
+
+const SIX_JING = ['太阳', '阳明', '少阳', '太阴', '少阴', '厥阴'];
+
+/** 分类浏览：按现有 kb.sqlite3 表字段动态查询分类导航与实体列表。 */
+async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[]; items: BrowseItem[] }> {
+  const base = import.meta.env.BASE_URL || '/';
+  if (type === 'formula') {
+    const rows = await execQuery<{ id: string; name: string; meridian: string; category: string }>(
+      'SELECT id, name, meridian, category FROM formula ORDER BY name',
+    );
+    const items = rows.map((r) => ({
+      id: r.id, name: r.name, meta: [r.meridian, r.category].filter(Boolean).join(' · '),
+      url: `${base}entity/formula/${encodeURIComponent(r.id)}`,
+    }));
+    const cats: Record<string, number> = {};
+    for (const r of rows) {
+      if (r.meridian) cats[r.meridian] = (cats[r.meridian] ?? 0) + 1;
+      if (r.category) cats[`分类:${r.category}`] = (cats[`分类:${r.category}`] ?? 0) + 1;
+    }
+    const categories = Object.entries(cats).map(([key, count]) => ({
+      key, label: key.startsWith('分类:') ? key.slice(3) : key, count,
+    })).sort((a, b) => {
+      const aSix = SIX_JING.includes(a.key) ? 0 : 1;
+      const bSix = SIX_JING.includes(b.key) ? 0 : 1;
+      return aSix - bSix || b.count - a.count;
+    });
+    return { categories, items };
+  }
+  if (type === 'herb') {
+    const rows = await execQuery<{ rowid: number; name: string; meridians: string; category: string }>(
+      'SELECT rowid, name, meridians, category FROM herb ORDER BY name',
+    );
+    const items = rows.map((r) => {
+      let meridians = '';
+      try { meridians = JSON.parse(r.meridians ?? '[]').join('/'); } catch { /* ignore */ }
+      return {
+        id: String(r.rowid), name: r.name,
+        meta: [meridians, r.category].filter(Boolean).join(' · '),
+        url: `${base}entity/herb/${encodeURIComponent(r.rowid)}`,
+      };
+    });
+    const cats: Record<string, number> = {};
+    for (const r of rows) {
+      try {
+        for (const m of JSON.parse(r.meridians ?? '[]') as string[]) {
+          if (m) cats[m] = (cats[m] ?? 0) + 1;
+        }
+      } catch { /* ignore */ }
+      if (r.category) cats[`分类:${r.category}`] = (cats[`分类:${r.category}`] ?? 0) + 1;
+    }
+    const categories = Object.entries(cats).map(([key, count]) => ({
+      key, label: key.startsWith('分类:') ? key.slice(3) : key, count,
+    })).sort((a, b) => b.count - a.count);
+    return { categories, items };
+  }
+  if (type === 'acupoint') {
+    const rows = await execQuery<{ rowid: number; name: string; meridian: string }>(
+      'SELECT rowid, name, meridian FROM acupoint ORDER BY name',
+    );
+    const items = rows.map((r) => ({
+      id: String(r.rowid), name: r.name, meta: r.meridian || '',
+      url: `${base}entity/acupoint/${encodeURIComponent(r.rowid)}`,
+    }));
+    const cats: Record<string, number> = {};
+    for (const r of rows) if (r.meridian) cats[r.meridian] = (cats[r.meridian] ?? 0) + 1;
+    const categories = Object.entries(cats).map(([key, count]) => ({ key, label: key, count }))
+      .sort((a, b) => b.count - a.count);
+    return { categories, items };
+  }
+  if (type === 'tiaowen') {
+    const rows = await execQuery<{ rowid: number; no: number; book: string; heading: string; source_path: string }>(
+      'SELECT rowid, no, book, heading, source_path FROM tiaowen ORDER BY book, no',
+    );
+    const items = rows.map((r) => ({
+      id: String(r.rowid), name: r.heading || `第${r.no}条`, meta: r.book,
+      url: `${base}source/${encodeURIComponent(r.source_path)}`,
+    }));
+    const cats: Record<string, number> = {};
+    for (const r of rows) if (r.book) cats[r.book] = (cats[r.book] ?? 0) + 1;
+    const categories = Object.entries(cats).map(([key, count]) => ({ key, label: key, count }))
+      .sort((a, b) => b.count - a.count);
+    return { categories, items };
+  }
+  if (type === 'case') {
+    const rows = await execQuery<{ rowid: number; no: number; patient: string; tcm_diagnosis: string; formula_text: string }>(
+      'SELECT rowid, no, patient, tcm_diagnosis, formula_text FROM case_ ORDER BY no',
+    );
+    const items = rows.map((r) => ({
+      id: String(r.rowid),
+      name: `第${r.no}例 ${r.patient || ''}`,
+      meta: [r.tcm_diagnosis, r.formula_text].filter(Boolean).join(' · ').slice(0, 80),
+      url: `${base}case/${encodeURIComponent(r.rowid)}`,
+    }));
+    return { categories: [], items };
+  }
+  return { categories: [], items: [] };
+}
 
 export function Search() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -29,6 +139,12 @@ export function Search() {
   const [sources, setSources] = useState<string[]>([]);
   const [entityCache, setEntityCache] = useState<EntityCache | null>(null);
 
+  // 分类浏览状态（无关键词 + 选定类型时展示分类导航与实体列表）
+  const [browse, setBrowse] = useState<{ categories: BrowseCategory[]; items: BrowseItem[] } | null>(null);
+  const [activeCategory, setActiveCategory] = useState('全部');
+  const [browseKeyword, setBrowseKeyword] = useState('');
+  const [browseLoading, setBrowseLoading] = useState(false);
+
   useEffect(() => {
     getEntityCache().then(setEntityCache).catch(() => setEntityCache(null));
   }, []);
@@ -40,7 +156,6 @@ export function Search() {
     }
     setLoading(true);
     try {
-      // entityCache 未初始化时由 unifiedSearch 内部加载；App 已预热，正常路径无重复查询。
       const cache = entityCache ?? undefined;
       const results = await unifiedSearch(q, 20, cache, { typeFilter: type });
       setHits(results);
@@ -59,8 +174,27 @@ export function Search() {
     setQuery(q);
     setTypeFilter(type);
     setSourceFilter(src);
-    if (q) void doSearch(q, type);
-  }, [searchParams, doSearch]);
+    setActiveCategory('全部');
+    setBrowseKeyword('');
+    if (q) {
+      setBrowse(null);
+      void doSearch(q, type);
+    } else if (type !== 'all') {
+      // 六大入口：分类浏览 + 检索一体，直接展示分类导航与实体列表
+      setHits([]);
+      setBrowseLoading(true);
+      loadBrowse(type)
+        .then((data) => {
+          setBrowse(data);
+          setSources([...new Set(data.items.map((i) => i.meta.split(' · ')[0]).filter(Boolean))].sort());
+        })
+        .catch((err) => warning('分类浏览加载失败: ' + (err instanceof Error ? err.message : String(err))))
+        .finally(() => setBrowseLoading(false));
+    } else {
+      setBrowse(null);
+      setHits([]);
+    }
+  }, [searchParams, doSearch, warning]);
 
   const updateParams = (q: string, type: string, source: string) => {
     const params = new URLSearchParams();
@@ -101,11 +235,20 @@ export function Search() {
     ? Object.entries(getSynonyms()).find(([key, values]) => query.includes(key) && values.length > 0)
     : undefined;
 
+  const browseItems = browse
+    ? browse.items.filter((item) => {
+        if (activeCategory !== '全部' && !item.meta.includes(activeCategory) && !item.name.includes(activeCategory)) return false;
+        if (browseKeyword && !item.name.includes(browseKeyword) && !item.meta.includes(browseKeyword)) return false;
+        return true;
+      })
+    : [];
+
   return (
     <div className="space-y-6">
-      <section className="bg-white rounded-2xl border border-gray-200 p-4 shadow-sm">
-        <div className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
+      {/* 第一行：完整搜索框 + 内嵌搜索按钮（修复文字竖排换行与按钮偏移） */}
+      <section className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm">
+        <div className="flex gap-3">
+          <div className="relative flex-1 min-w-0">
             <input
               id="search-input"
               type="text"
@@ -115,51 +258,52 @@ export function Search() {
                 if (e.key === 'Enter' && e.currentTarget.value.trim()) handleSearch(e.currentTarget.value);
               }}
               placeholder="输入症状、方名、药名、穴位、条文... (Ctrl+K 聚焦)"
-              className="w-full px-5 py-3 pr-12 text-base border-2 border-gray-200 rounded-xl focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-200 bg-gray-50"
+              className="w-full rounded-xl border-2 border-[#e6e3da] bg-[#f8f7f2] px-5 py-3 pr-12 text-base placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
             />
             <button
-              className="absolute right-3 top-1/2 -translate-y-1/2 btn-primary px-4 py-2"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-xl bg-primary-600 px-4 py-2 font-medium text-white shadow-sm transition-colors hover:bg-primary-700"
               onClick={() => handleSearch(query)}
               disabled={loading}
             >
               {loading ? '搜索中...' : '搜索'}
             </button>
           </div>
-          <div className="flex items-center gap-2">
-            <select
-              value={typeFilter}
-              onChange={e => {
-                const next = e.target.value;
-                setTypeFilter(next);
-                updateParams(query, next, sourceFilter);
-              }}
-              className="input px-3 py-2 text-sm min-w-[140px]"
-            >
-              <option value="all">全部类型</option>
-              <option value="formula">方剂</option>
-              <option value="herb">中药</option>
-              <option value="acupoint">穴位</option>
-              <option value="prescription">处方</option>
-              <option value="tiaowen">条文</option>
-              <option value="case">医案</option>
-              <option value="chunk">语义检索</option>
-            </select>
-            <select
-              value={sourceFilter}
-              onChange={e => {
-                const next = e.target.value;
-                setSourceFilter(next);
-                updateParams(query, typeFilter, next);
-              }}
-              className="input px-3 py-2 text-sm min-w-[140px]"
-            >
-              <option value="all">全部来源</option>
-              {sources.map(s => <option key={s} value={s}>{s}</option>)}
-            </select>
-            {(typeFilter !== 'all' || sourceFilter !== 'all') && (
-              <button onClick={clearFilters} className="btn-ghost text-sm">清除筛选</button>
-            )}
-          </div>
+        </div>
+        {/* 第二行：类型/来源下拉 + 清除按钮（whitespace-nowrap shrink-0，不再挤压搜索框） */}
+        <div className="mt-3 flex items-center gap-2 whitespace-nowrap shrink-0">
+          <select
+            value={typeFilter}
+            onChange={e => {
+              const next = e.target.value;
+              setTypeFilter(next);
+              updateParams(query, next, sourceFilter);
+            }}
+            className="input px-3 py-2 text-sm min-w-[140px]"
+          >
+            <option value="all">全部类型</option>
+            <option value="formula">方剂</option>
+            <option value="herb">中药</option>
+            <option value="acupoint">穴位</option>
+            <option value="prescription">处方</option>
+            <option value="tiaowen">条文</option>
+            <option value="case">医案</option>
+            <option value="chunk">语义检索</option>
+          </select>
+          <select
+            value={sourceFilter}
+            onChange={e => {
+              const next = e.target.value;
+              setSourceFilter(next);
+              updateParams(query, typeFilter, next);
+            }}
+            className="input px-3 py-2 text-sm min-w-[140px]"
+          >
+            <option value="all">全部来源</option>
+            {sources.map(s => <option key={s} value={s}>{s}</option>)}
+          </select>
+          {(typeFilter !== 'all' || sourceFilter !== 'all') && (
+            <button onClick={clearFilters} className="btn-ghost px-3 py-2 text-sm">清除筛选</button>
+          )}
         </div>
 
         {matchedSynonym && (
@@ -169,47 +313,95 @@ export function Search() {
         )}
       </section>
 
-      <div className="flex items-center justify-between text-sm text-gray-600">
-        <span>{hits.length > 0 ? `共 ${hits.length} 条结果，显示 ${filteredHits.length} 条` : '暂无结果'}</span>
-        {filteredHits.length > 0 && hits.length !== filteredHits.length && (
-          <button onClick={clearFilters} className="text-primary-600 hover:underline">清除筛选显示全部</button>
-        )}
-      </div>
-
-      <section className="space-y-3">
-        {filteredHits.length === 0 && query ? (
-          <div className="text-center py-12 text-gray-500">
-            <svg className="w-16 h-16 mx-auto text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-            <p className="text-gray-600">未找到匹配「{query}」的内容</p>
-            <p className="text-sm mt-1">尝试缩短关键词、使用同义词、或切换为「语义检索」模式</p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {filteredHits.map((hit, i) => (
-              <SearchResultCard key={hit.chunk_id || i} hit={hit} index={i + 1} />
+      {/* 分类浏览模式：六大入口直接展示分类导航 + 实体列表 + 关键词二次过滤 */}
+      {browse && (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setActiveCategory('全部')}
+              className={`rounded-full px-3 py-1 text-sm transition-colors ${activeCategory === '全部' ? 'bg-primary-600 text-white' : 'bg-[#f0efe9] text-gray-700 hover:bg-primary-100'}`}
+            >
+              全部 {browse.items.length}
+            </button>
+            {browse.categories.map((cat) => (
+              <button
+                key={cat.key}
+                onClick={() => setActiveCategory(cat.label)}
+                className={`rounded-full px-3 py-1 text-sm transition-colors ${activeCategory === cat.label ? 'bg-primary-600 text-white' : 'bg-[#f0efe9] text-gray-700 hover:bg-primary-100'}`}
+              >
+                {cat.label} {cat.count}
+              </button>
             ))}
           </div>
-        )}
-
-        {!query && (
-          <div className="text-center py-16 text-gray-500">
-            <svg className="w-20 h-20 mx-auto text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-            </svg>
-            <p className="text-lg">开始您的检索之旅</p>
-            <p className="mt-1">输入症状描述、方剂名称、药材名、穴位、或经典条文关键词</p>
-            <div className="mt-6 flex flex-wrap justify-center gap-2">
-              {['麻黄汤', '黄芩', '隐白', '恶寒 无汗', '寒热往来', '桂枝汤'].map(q => (
-                <button key={q} onClick={() => handleSearch(q)} className="px-4 py-2 bg-primary-100 text-primary-700 rounded-full text-sm hover:bg-primary-200 transition">
-                  {q}
-                </button>
-              ))}
-            </div>
+          <input
+            type="text"
+            value={browseKeyword}
+            onChange={e => setBrowseKeyword(e.target.value)}
+            placeholder="在列表中关键词过滤..."
+            className="input px-4 py-2 text-sm"
+          />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {browseItems.map((item) => (
+              <Link
+                key={item.id}
+                to={item.url}
+                className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm transition-all hover:shadow-md"
+              >
+                <h3 className="font-semibold text-gray-900">{item.name}</h3>
+                <p className="mt-1 text-xs text-gray-500">{item.meta || '—'}</p>
+              </Link>
+            ))}
+            {browseItems.length === 0 && (
+              <p className="py-8 text-center text-sm text-gray-500">当前分类下暂无实体，请调整过滤条件。</p>
+            )}
           </div>
-        )}
-      </section>
+        </section>
+      )}
+
+      {browseLoading && (
+        <div className="py-12 text-center text-gray-500">正在加载分类浏览...</div>
+      )}
+
+      {/* 检索结果模式 */}
+      {!browse && !browseLoading && (
+        <>
+          <div className="flex items-center justify-between text-sm text-gray-600">
+            <span>{hits.length > 0 ? `共 ${hits.length} 条结果，显示 ${filteredHits.length} 条` : '暂无结果'}</span>
+            {filteredHits.length > 0 && hits.length !== filteredHits.length && (
+              <button onClick={clearFilters} className="text-primary-600 hover:underline">清除筛选显示全部</button>
+            )}
+          </div>
+
+          <section className="space-y-3">
+            {filteredHits.length === 0 && query ? (
+              <div className="py-12 text-center text-gray-500">
+                <p className="text-gray-600">未找到匹配「{query}」的内容</p>
+                <p className="mt-1 text-sm">尝试缩短关键词、使用同义词、或切换为「语义检索」模式</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredHits.map((hit, i) => (
+                  <SearchResultCard key={hit.chunk_id || i} hit={hit} index={i + 1} />
+                ))}
+              </div>
+            )}
+
+            {!query && (
+              <div className="py-16 text-center text-gray-500">
+                <p className="text-lg">开始您的检索之旅</p>
+                <p className="mt-1">输入症状描述、方剂名称、药材名、穴位、或经典条文关键词</p>
+                <div className="mt-6 flex flex-wrap justify-center gap-2">
+                  {['麻黄汤', '黄芩', '隐白', '恶寒 无汗', '寒热往来', '桂枝汤'].map((q) => (
+                    <button key={q} onClick={() => handleSearch(q)} className="rounded-full bg-primary-100 px-4 py-2 text-sm text-primary-700 hover:bg-primary-200 transition">
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -220,7 +412,7 @@ function SearchResultCard({ hit, index }: { hit: SearchHit; index: number }) {
   const displayScore = Number(hit.final_score ?? hit.score ?? 0);
 
   return (
-    <article className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm hover:shadow-md transition-shadow group">
+    <article className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm transition-shadow hover:shadow-md">
       <div className="flex flex-col sm:flex-row sm:items-start gap-4">
         <div className="flex flex-col items-center sm:flex-none w-12 shrink-0">
           <span className="text-2xl font-bold text-gray-300 group-hover:text-primary-500 transition">{index}</span>

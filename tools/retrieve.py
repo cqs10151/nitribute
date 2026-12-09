@@ -157,6 +157,9 @@ def score_row(row, weighted):
     head_txt = heading or ""
     body = text or ""
     hit_terms, hit_freq, title_hits = [], 0, 0
+    s = 0.0
+    input_concepts = set()  # 命中的用户输入概念（原词或其同义扩展词命中均算）
+    current_concept = ""
     for term, w in weighted:
         # 单字查询（如"附""麻"）需保留计分；tokenize 已过滤停用词，FTS5 已保证命中
         n_body = body.count(term)
@@ -166,13 +169,26 @@ def score_row(row, weighted):
         if n_body and has_neg(body, term):
             continue
         hit_terms.append(term)
-        hit_freq += (n_body + n_head * 2)
-        title_hits += n_head
+        # 原词权重 1.0，同义扩展词 0.6：真实输入关键词贡献更高
+        s += w
+        hit_freq += (n_body + n_head * 2) * w
+        title_hits += n_head * w
+        if w >= 1.0:
+            current_concept = term
+            if n_body or n_head:
+                input_concepts.add(term)
+        elif current_concept and (n_body or n_head):
+            input_concepts.add(current_concept)
     if not hit_terms:
         return None
-    s = len(set(hit_terms)) * 1.0
     s += min(hit_freq, 10) * 0.15
     s += min(title_hits, 3) * 0.3
+    # Coverage Bonus：命中多个独立用户输入概念（如“怕冷”经同义词“恶风/恶寒”命中，
+    # 且同时命中“无汗”）明显加权，让无汗表实的麻黄汤类方证优先浮现。
+    if len(input_concepts) >= 2:
+        s += 1.2
+    if len(input_concepts) >= 3:
+        s += 1.0
     if source in ("伤寒论", "金匮要略"):
         s += 0.2
 	# 方证主干加权：标题/原文含「XX汤主之」「宜XX汤」者，是方剂落点条款

@@ -1,10 +1,11 @@
 // 实体详情页：方剂/中药/穴位/处方/条文/医案统一详情展示
 import { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useToaster } from '../components/Toaster';
-import { queryOne } from '../services/db';
+import { queryOne, execQuery } from '../services/db';
 import { getUnits, getContraindications, getDisclaimer } from '../engine/contracts';
 import { getToxicMaterials } from '../engine/guardrails';
+import { buildCitationUrl } from '../engine/citation';
 import type { UnitSystem } from '../engine/types';
 
 const TYPE_ICONS: Record<string, React.FC<{ className?: string }>> = {
@@ -79,6 +80,7 @@ export function EntityDetail() {
   const [detail, setDetail] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>('');
+  const [related, setRelated] = useState<Array<{ loc: string; heading: string; text: string }>>([]);
 
   useEffect(() => {
     let mounted = true;
@@ -101,6 +103,16 @@ export function EntityDetail() {
         if (!mounted) return;
         if (!row) throw new Error('未找到该实体');
         setDetail(row);
+        // 相关经典条文与倪师讲稿：检索 chunk_base 中提及该实体的关键段落，支持一键跳入前后文阅读。
+        const entityName = String(row.name ?? row.heading ?? '');
+        if (entityName) {
+          const like = `%${entityName}%`;
+          const chunks = await execQuery<{ loc: string; heading: string; text: string }>(
+            `SELECT loc, heading, text FROM chunk_base WHERE text LIKE ? OR heading LIKE ? LIMIT 8`,
+            [like, like],
+          );
+          if (mounted) setRelated(chunks);
+        }
       } catch (err) {
         if (!mounted) return;
         setError(err instanceof Error ? err.message : String(err));
@@ -205,6 +217,25 @@ export function EntityDetail() {
       <div className="bg-gray-50 border-t border-gray-200 rounded-b-2xl p-4 text-center text-xs text-gray-500">
         {getDisclaimer()}
       </div>
+
+      {/* 相关经典条文与倪师讲稿：提及该实体的关键段落，一键跳入 SourceView 前后文阅读 */}
+      {related.length > 0 && (
+        <section className="space-y-3">
+          <h3 className="font-semibold text-gray-900">相关经典条文与倪师讲稿</h3>
+          <div className="grid gap-3 sm:grid-cols-2">
+            {related.map((chunk) => (
+              <Link
+                key={chunk.loc}
+                to={buildCitationUrl({ type: 'chunk', loc: chunk.loc, chunk_id: chunk.loc, heading: chunk.heading })}
+                className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm transition-all hover:shadow-md"
+              >
+                <div className="text-xs text-gray-500">{chunk.loc}</div>
+                <div className="mt-1 text-sm text-gray-900 line-clamp-2 whitespace-pre-wrap">{chunk.text.slice(0, 120)}</div>
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

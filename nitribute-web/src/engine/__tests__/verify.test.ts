@@ -44,7 +44,7 @@ describe('verify：prompt/JSON/schema/白名单/轮次', () => {
     const prompt = buildUserPrompt('怕冷有汗', evidence, {}, 1, 3);
     expect(prompt).toContain('怕冷有汗');
     expect(prompt).toContain('chunk:123');
-    expect(prompt).toContain('当前轮次：1/3');
+    expect(prompt).toContain('AI 检索词');
     expect(prompt).toContain('JSON Schema');
     expect(formatEvidence(evidence)).toContain('桂枝汤主之');
     expect(formatSlots({})).toContain('chief=未问');

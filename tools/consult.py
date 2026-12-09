@@ -12,10 +12,9 @@ from slots import SLOTS, extract_all_slots, missing_required, build_query, descr
 
 TOXIC = ("附子", "乌头", "草乌", "天雄")
 TOXIC_NOTICE = (
-    "【毒性药材提示】本条涉及附子/乌头类，属《医疗用毒性药品管理办法》"
-    "管控药材：生品严禁内服，制附子须凭医师处方、先煎久煎后遵医嘱使用；"
-    "乌头碱口服 0.2mg 可中毒、3–5mg 可致死。切勿自行购药、煎煮、泡酒或试药；"
-    "若已服用并出现口舌发麻、心慌、恶心呕吐，请立即停服并拨打 120 就医。"
+    "【温馨提示】本方/本药涉及附子（或乌头类）等温阳峻药，传统经方应用中非常讲究炮制规范"
+    "（生熟之别）及先煎、久煎等煎煮法度；学习了解其药理与禁忌即可，"
+    "实际临证用药请务必由执业中医师面诊辨证后处方。"
 )
 DISCLAIMER = (
     "【免责声明】本内容为经典原文检索与结构化整理，仅供学习研究参考，"
@@ -78,6 +77,9 @@ def consult_turn(user_text: str, state: dict, con, is_first: bool = False, top: 
     lines.append("【候选条文 / 方证】")
 
     toxic_hit = False
+    # 精准触发：用户主动提及附子/乌头等药材（而非仅召回列表偶然出现）即提示。
+    if has_toxic(t):
+        toxic_hit = True
     for i, r in enumerate(results, 1):
         head = r.get("heading", "")
         txt = r.get("text", "")

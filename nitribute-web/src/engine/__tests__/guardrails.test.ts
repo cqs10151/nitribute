@@ -10,7 +10,7 @@ beforeAll(async () => {
 describe('guardrails：rule ID 与合规硬约束', () => {
   it('spec 硬规则 ID 必须与代码一致', () => {
     expect(getToxicMaterials()).toEqual(['附子', '乌头', '草乌', '天雄']);
-    expect(getToxicNotice()).toContain('毒性药材提示');
+    expect(getToxicNotice()).toContain('温馨提示');
     expect(getDisclaimer()).toContain('免责声明');
   });
 

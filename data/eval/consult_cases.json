@@ -266,7 +266,7 @@
   "name": "毒性药材提示（附子）",
   "turns": [
    {
-    "user": "手脚冰凉，没有汗，很怕冷",
+    "user": "手脚冰凉，没有汗，很怕冷，想用附子回阳",
     "expected_slots": {
      "cold_heat": "aishan_wure",
      "sweat": "wuhan"

@@ -90,8 +90,9 @@ export function CaseDetail() {
     );
   }
 
-  const raw = JSON.stringify(caseDetail);
-  const showToxic = getToxicMaterials().some((material) => raw.includes(material));
+  // 精准触发：仅当医案的用方/用穴明确含附子/乌头等药材时才提示，避免无关字段偶然提及全屏报警。
+  const usageText = `${String(caseDetail.formula_text ?? '')}\n${String(caseDetail.acupoint_text ?? '')}`;
+  const showToxic = getToxicMaterials().some((material) => usageText.includes(material));
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
