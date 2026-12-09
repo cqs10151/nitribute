@@ -1,0 +1,99 @@
+/* 全局样式补充（Tailwind v4：CSS-first 主题已在 index.css 定义） */
+@reference "./index.css";
+
+@layer utilities {
+  .safe-area-inset-bottom {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .safe-area-inset-top {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+/* 滚动条美化 */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d1d5db transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: #d1d5db;
+  border-radius: 3px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: #9ca3af;
+}
+
+/* 选择文本样式 */
+::selection {
+  background-color: #fad9ad;
+  color: #783812;
+}
+
+/* 焦点可见性 */
+*:focus-visible {
+  outline: 2px solid #ee851a;
+  outline-offset: 2px;
+}
+
+/* 禁用状态 */
+:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* 链接 */
+a {
+  @apply text-primary-600 hover:text-primary-700 underline-offset-2 hover:underline transition-colors;
+}
+
+/* 代码块 */
+pre {
+  @apply bg-gray-100 rounded-lg p-4 overflow-x-auto text-sm;
+}
+code {
+  @apply bg-gray-100 px-1.5 py-0.5 rounded text-sm font-mono;
+}
+pre code {
+  @apply bg-transparent p-0;
+}
+
+/* 表格 */
+table {
+  @apply w-full border-collapse;
+}
+th, td {
+  @apply border border-gray-200 px-3 py-2 text-left;
+}
+th {
+  @apply bg-gray-50 font-semibold;
+}
+
+/* 动画 */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in {
+  animation: fadeIn 0.2s ease-out;
+}
+
+@keyframes slideUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-slide-up {
+  animation: slideUp 0.3s ease-out;
+}
+
+/* 打印样式 */
+@media print {
+  .no-print { display: none !important; }
+  .print-only { display: block !important; }
+}

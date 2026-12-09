@@ -1,0 +1,256 @@
+// AI 自证：prompt 组装、JSON 抽取、schema/白名单/禁忌核验（与 spec/prompts.json 对齐）
+import type { BindableValue } from '@sqlite.org/sqlite-wasm';
+import type { Citation, DbExecutor, SearchHit, SlotValue, VerifyOutput } from './types';
+import { getPrompts, getSlots } from './contracts';
+import { detectDosageOutput, findToxicMaterials, getToxicNotice } from './guardrails';
+import { execQuery } from '../services/db';
+
+const EIGHT_GANG_KEYS = ['biao_li', 'han_re', 'xu_shi', 'yin_yang'] as const;
+const SIX_JING_VALUES = ['太阳', '阳明', '少阳', '太阴', '少阴', '厥阴', '未定'];
+const EIGHT_GANG_VALUES = ['表', '里', '未定', '寒', '热', '虚', '实', '阴', '阳'];
+
+export function formatEvidence(evidence: SearchHit[]): string {
+  if (evidence.length === 0) return '（本地检索无命中；不得编造引用）';
+  return evidence.map((hit, index) => {
+    const text = String(hit.text || '').replace(/\s+/g, ' ').slice(0, 240);
+    return `[${index + 1}] source=${hit.source} | heading=${hit.heading} | chunk_id=${hit.chunk_id} | loc=${hit.loc}\n${text}`;
+  }).join('\n\n');
+}
+
+export function formatSlots(slots: Record<string, SlotValue | undefined>): string {
+  const lines = getSlots().map((slot) => {
+    const entry = slots[slot.key];
+    return `${slot.key}=${entry ? `${entry.label}（${entry.value_id}）` : '未问'}`;
+  });
+  return lines.join('\n');
+}
+
+export function buildUserPrompt(
+  symptoms: string,
+  evidence: SearchHit[],
+  slots: Record<string, SlotValue | undefined>,
+  round: number,
+  maxRounds: number,
+): string {
+  const prompts = getPrompts();
+  const schema = JSON.stringify(prompts.output_schema, null, 2);
+  return prompts.user_template
+    .replaceAll('{symptoms}', symptoms)
+    .replaceAll('{evidence}', formatEvidence(evidence))
+    .replaceAll('{slots}', formatSlots(slots))
+    .replaceAll('{round}', String(round))
+    .replaceAll('{max_rounds}', String(maxRounds))
+    .replaceAll('{schema}', schema);
+}
+
+export function buildSystemPrompt(): string {
+  return getPrompts().system_prompt;
+}
+
+export function extractJsonFromText(text: string): unknown {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return null;
+  const candidates = [
+    trimmed,
+    trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim(),
+  ];
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // fall through
+    }
+  }
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      return JSON.parse(trimmed.slice(start, end + 1));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+interface SchemaNode {
+  type?: string;
+  enum?: unknown[];
+  properties?: Record<string, SchemaNode>;
+  required?: string[];
+  items?: SchemaNode;
+  minimum?: number;
+  maximum?: number;
+}
+
+function validateNode(value: unknown, schema: SchemaNode, path: string, reasons: string[]): void {
+  if (schema.enum && !schema.enum.includes(value)) {
+    reasons.push(`${path} 不在 schema enum 内: ${schema.enum.join('/')}`);
+    return;
+  }
+  if (schema.type === 'string' && typeof value !== 'string') {
+    reasons.push(`${path} 必须是 string`);
+    return;
+  }
+  if (schema.type === 'number') {
+    if (typeof value !== 'number' || Number.isNaN(value)) {
+      reasons.push(`${path} 必须是 number`);
+      return;
+    }
+    if (schema.minimum !== undefined && value < schema.minimum) reasons.push(`${path} 小于 minimum`);
+    if (schema.maximum !== undefined && value > schema.maximum) reasons.push(`${path} 大于 maximum`);
+    return;
+  }
+  if (schema.type === 'array') {
+    if (!Array.isArray(value)) {
+      reasons.push(`${path} 必须是 array`);
+      return;
+    }
+    value.forEach((item, index) => validateNode(item, schema.items ?? {}, `${path}[${index}]`, reasons));
+    return;
+  }
+  if (schema.type === 'object') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      reasons.push(`${path} 必须是 object`);
+      return;
+    }
+    const obj = value as Record<string, unknown>;
+    for (const key of schema.required ?? []) {
+      if (!(key in obj)) reasons.push(`${path} 缺少必填字段 ${key}`);
+    }
+    for (const [key, child] of Object.entries(schema.properties ?? {})) {
+      if (key in obj) validateNode(obj[key], child, `${path}.${key}`, reasons);
+    }
+  }
+}
+
+function asStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => String(item)).filter(Boolean) : [];
+}
+
+export interface ValidateResult {
+  ok: boolean;
+  data: VerifyOutput | null;
+  reasons: string[];
+  warnings: string[];
+}
+
+/**
+ * 校验 LLM 的 VerifyOutput：schema 枚举、引用白名单/数据库存在性、剂量/毒性。
+ * 无效引用会被剔除而不是渲染；剂量数字与必填 schema 错误会阻断最终结论。
+ */
+export function validateVerifyOutput(
+  raw: unknown,
+  evidenceWhitelist: Set<string>,
+  dbClauseIds: Set<string>,
+  options: { round?: number; maxRounds?: number } = {},
+): ValidateResult {
+  const prompts = getPrompts();
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, data: null, reasons: ['AI 输出不是 JSON 对象'], warnings };
+  }
+
+  validateNode(raw, prompts.output_schema as SchemaNode, 'verify_output', reasons);
+  const obj = raw as Record<string, unknown>;
+  const citations = Array.isArray(obj.citations) ? obj.citations : [];
+  const validCitations: Citation[] = [];
+  for (const item of citations) {
+    if (!item || typeof item !== 'object') {
+      warnings.push('引用条目不是对象，已剔除');
+      continue;
+    }
+    const citation = item as Partial<Citation>;
+    const chunkId = String(citation.chunk_id ?? '').trim();
+    const clauseId = String(citation.clause_id ?? '').trim();
+    if (!chunkId || !evidenceWhitelist.has(chunkId)) {
+      warnings.push(`引用 chunk_id "${chunkId}" 不在本地证据白名单，已剔除`);
+      continue;
+    }
+    if (clauseId && !dbClauseIds.has(clauseId)) {
+      warnings.push(`引用 clause_id "${clauseId}" 在数据库中不存在，已剔除`);
+      continue;
+    }
+    validCitations.push({
+      chunk_id: chunkId,
+      clause_id: clauseId || undefined,
+      quote: String(citation.quote ?? ''),
+    });
+  }
+
+  const maxCitations = prompts.citation_rules.max_citations;
+  if (validCitations.length > maxCitations) {
+    validCitations.length = maxCitations;
+    warnings.push(`引用数超过 ${maxCitations}，已截断`);
+  }
+
+  const candidateFormulas = asStringArray(obj.candidate_formulas).slice(0, 8);
+  const neededSlots = asStringArray(obj.needed_slots).filter((key) =>
+    getSlots().some((slot) => slot.key === key),
+  );
+  const reasoning = String(obj.reasoning_chain ?? '');
+  const bingji = String(obj.bingji ?? '');
+  const prose = `${bingji}\n${reasoning}\n${candidateFormulas.join('\n')}`;
+  if (detectDosageOutput(prose)) {
+    reasons.push('AI 结论/推理中出现剂量数字，违反 no_dosage_output');
+  }
+  const toxic = findToxicMaterials(prose);
+  if (toxic.length > 0) warnings.push(getToxicNotice());
+
+  const data: VerifyOutput = {
+    six_jing: (obj.six_jing as VerifyOutput['six_jing']) || '未定',
+    eight_gang: {
+      biao_li: (obj.eight_gang as Record<string, string>)?.biao_li as VerifyOutput['eight_gang']['biao_li'] || '未定',
+      han_re: (obj.eight_gang as Record<string, string>)?.han_re as VerifyOutput['eight_gang']['han_re'] || '未定',
+      xu_shi: (obj.eight_gang as Record<string, string>)?.xu_shi as VerifyOutput['eight_gang']['xu_shi'] || '未定',
+      yin_yang: (obj.eight_gang as Record<string, string>)?.yin_yang as VerifyOutput['eight_gang']['yin_yang'] || '未定',
+    },
+    bingji,
+    candidate_formulas: candidateFormulas,
+    reasoning_chain: reasoning,
+    confidence: Number(obj.confidence ?? 0),
+    needed_slots: neededSlots,
+    citations: validCitations,
+    _verified: true,
+    _toxic_materials: toxic,
+  };
+
+  if (data.confidence < 0 || data.confidence > 1) reasons.push('confidence 必须在 [0,1]');
+  if (!SIX_JING_VALUES.includes(data.six_jing)) reasons.push('six_jing 枚举非法');
+  for (const key of EIGHT_GANG_KEYS) {
+    if (!EIGHT_GANG_VALUES.includes(data.eight_gang[key])) reasons.push(`eight_gang.${key} 枚举非法`);
+  }
+
+  return { ok: reasons.length === 0, data, reasons, warnings };
+}
+
+export function needsMoreRounds(data: VerifyOutput, round: number, maxRounds: number): boolean {
+  if (round >= maxRounds) return false;
+  return !(data.confidence >= 0.8 && data.needed_slots.length === 0);
+}
+
+/** 收集数据库真实 clause_id：chunk loc、结构化实体 id/name、条文 source_path、医案号。 */
+export async function collectDbClauseIds(exec: DbExecutor = execQuery): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const addRows = async (sql: string, params: BindableValue[] = []) => {
+    for (const row of await exec(sql, params)) {
+      for (const value of Object.values(row)) {
+        if (typeof value === 'string' && value) ids.add(value);
+        if (typeof value === 'number') ids.add(String(value));
+      }
+    }
+  };
+  await addRows('SELECT loc FROM chunk_base');
+  await addRows('SELECT source_path FROM tiaowen');
+  await addRows('SELECT id FROM formula');
+  await addRows('SELECT name FROM herb');
+  await addRows('SELECT name FROM acupoint');
+  await addRows('SELECT name, category FROM prescription');
+  await addRows('SELECT no, source_path FROM case_');
+  return ids;
+}
+
+export function getEvidenceWhitelist(hits: SearchHit[]): Set<string> {
+  return new Set(hits.flatMap((hit) => [hit.chunk_id, hit.loc].filter(Boolean)));
+}

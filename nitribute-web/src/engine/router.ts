@@ -1,0 +1,352 @@
+// 检索路由：意图识别 -> 多层召回 -> 统一 Hit（与 tools/router.py v2 严格同构）
+import type { BindableValue } from '@sqlite.org/sqlite-wasm';
+import type { DbExecutor, EntityCache, IntentRules, OralHints, SearchHit, SearchPlan } from './types';
+import { getIntentRules } from './contracts';
+import { execQuery } from '../services/db';
+import { retrieve } from './retrieve';
+import { FormulaMatcher, loadOralHints } from './oral_match';
+
+export type IntentType =
+  | 'herb' | 'formula' | 'acupoint' | 'prescription'
+  | 'tiaowen' | 'case' | 'semantic' | 'mixed';
+
+const STRUCTURED_PATTERNS: Array<{ regex: RegExp; intent: IntentType; group: number }> = [];
+let intentRulesInitialized = false;
+
+/** 初始化意图规则（从 contracts 加载；重复调用幂等）。 */
+export function initIntentRules(rules: IntentRules): void {
+  STRUCTURED_PATTERNS.length = 0;
+  for (const r of rules.rules) {
+    STRUCTURED_PATTERNS.push({
+      regex: new RegExp(r.pattern),
+      intent: r.intent as IntentType,
+      group: r.group,
+    });
+  }
+  intentRulesInitialized = true;
+}
+
+function patterns() {
+  if (!intentRulesInitialized) initIntentRules(getIntentRules());
+  return STRUCTURED_PATTERNS;
+}
+
+const MERIDIAN_KEYWORDS = [
+  '足太阴', '足阳明', '足少阴', '足太阳', '足少阳', '足厥阴',
+  '手太阴', '手阳明', '手少阴', '手太阳', '手少阳', '手厥阴',
+  '任脉', '督脉', '冲脉', '经外奇穴',
+  '肝经', '胆经', '脾经', '胃经', '心经', '小肠经', '肺经', '大肠经',
+  '肾经', '膀胱经', '心包经', '三焦经',
+];
+
+function detectMeridian(q: string): string | undefined {
+  for (const kw of MERIDIAN_KEYWORDS) if (q.includes(kw)) return kw;
+  return undefined;
+}
+
+function str(row: Record<string, unknown>, key: string): string {
+  const value = row[key];
+  return value === null || value === undefined ? '' : String(value);
+}
+
+/** 意图识别 -> 执行计划列表（实体名双向包含 + 经络消歧）。 */
+export function detectIntent(query: string, entityCache: EntityCache): SearchPlan[] {
+  const q = query.trim();
+  const plans: SearchPlan[] = [];
+
+  for (const { regex, intent, group } of patterns()) {
+    const m = q.match(regex);
+    if (m) {
+      let target = (m[group] ?? '').trim();
+      let meridian: string | undefined;
+      if (intent === 'acupoint') {
+        meridian = detectMeridian(q);
+        for (const kw of [...MERIDIAN_KEYWORDS].sort((a, b) => b.length - a.length)) {
+          target = target.replace(kw, '');
+        }
+        target = target.trim();
+      }
+      if (target) {
+        plans.push({ intent, target, top: 5, meridian });
+        return plans;
+      }
+    }
+  }
+
+  const found: Record<string, string[]> = { herb: [], formula: [], acupoint: [] };
+  for (const [entType, names] of Object.entries(entityCache)) {
+    for (const name of names) {
+      if (name.length >= 2 && (name.includes(q) || q.includes(name))) {
+        found[entType].push(name);
+      }
+    }
+  }
+  for (const entType of Object.keys(found)) {
+    found[entType] = [...new Set(found[entType])].sort((a, b) => b.length - a.length).slice(0, 3);
+  }
+
+  if (Object.values(found).some((arr) => arr.length > 0)) {
+    const meridian = detectMeridian(q);
+    for (const [entType, names] of Object.entries(found)) {
+      for (const name of names) plans.push({ intent: entType as IntentType, target: name, top: 3, meridian });
+    }
+    plans.push({ intent: 'semantic', target: q, top: 8 });
+    return plans;
+  }
+
+  plans.push({ intent: 'semantic', target: q, top: 8 });
+  return plans;
+}
+
+/** 多层召回结构化表：精确 > 前缀/别名 LIKE > Contentless FTS5 bigram。 */
+export async function searchStructured(exec: DbExecutor, plan: SearchPlan): Promise<SearchHit[]> {
+  const hits: SearchHit[] = [];
+  const t = plan.target.trim();
+  if (!t) return hits;
+
+  if (plan.intent === 'herb') {
+    const keys = ['name', 'original', 'action', 'dosage_raw', 'clinical_notes',
+      'nature_category', 'flavor', 'meridians', 'category',
+      'historical_notes', 'herb_comparisons', 'nature', 'source_path'];
+    let rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name = ?`, [t]);
+    if (rows.length === 0) {
+      rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE name LIKE ? OR original LIKE ? LIMIT ?`, [`${t}%`, `%${t}%`, plan.top]);
+    }
+    if (rows.length === 0) {
+      const fts = await exec('SELECT rowid FROM herb_fts WHERE herb_fts MATCH ? LIMIT ?', [t, plan.top]);
+      if (fts.length) {
+        const ids = fts.map((r) => Number(r.rowid));
+        rows = await exec(`SELECT rowid, ${keys.join(',')} FROM herb WHERE rowid IN (${placeholders(ids.length)})`, ids);
+      }
+    }
+    for (const r of rows) {
+      hits.push({
+        chunk_id: `herb:${Number(r.rowid)}`,
+        source: '中药',
+        heading: str(r, 'name'),
+        text: str(r, 'action').slice(0, 400),
+        loc: str(r, 'source_path') || 'herb',
+        score: 10,
+        type: 'herb',
+        entity_refs: JSON.stringify([{ type: 'herb', name: str(r, 'name') }]),
+        detail: r,
+      });
+    }
+  } else if (plan.intent === 'formula') {
+    const keys = ['name', 'alias', 'meridian', 'category', 'components', 'indication',
+      'contraindication', 'dosage_raw', 'explanation', 'keywords', 'oral_profile', 'source_path'];
+    let rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name = ?`, [t]);
+    if (rows.length === 0) {
+      rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE name LIKE ? OR alias LIKE ? LIMIT ?`, [`${t}%`, `%${t}%`, plan.top]);
+    }
+    if (rows.length === 0) {
+      const fts = await exec('SELECT rowid FROM formula_fts WHERE formula_fts MATCH ? LIMIT ?', [t, plan.top]);
+      if (fts.length) {
+        const ids = fts.map((r) => Number(r.rowid));
+        rows = await exec(`SELECT rowid, id, ${keys.join(',')} FROM formula WHERE rowid IN (${placeholders(ids.length)})`, ids);
+      }
+    }
+    for (const r of rows) {
+      const id = str(r, 'id');
+      hits.push({
+        chunk_id: `formula:${id}`,
+        source: '方剂',
+        heading: str(r, 'name'),
+        text: str(r, 'indication').slice(0, 400),
+        loc: `formula:${id}`,
+        score: 10,
+        type: 'formula',
+        entity_refs: JSON.stringify([{ type: 'formula', id, name: str(r, 'name') }]),
+        detail: r,
+      });
+    }
+  } else if (plan.intent === 'acupoint') {
+    const keys = ['name', 'meridian', 'attribute', 'description', 'location_raw',
+      'needling_raw', 'moxibustion_raw', 'clinical_notes', 'contraindication', 'source_path'];
+    const meridian = plan.meridian;
+    let rows: Record<string, unknown>[] = [];
+    if (meridian) {
+      rows = await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name = ? AND meridian LIKE ?`, [t, `%${meridian}%`]);
+    } else {
+      rows = await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name = ?`, [t]);
+    }
+    if (rows.length === 0) {
+      const like = `${t}%`;
+      rows = meridian
+        ? await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? AND meridian LIKE ? LIMIT ?`, [like, `%${meridian}%`, plan.top])
+        : await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE name LIKE ? LIMIT ?`, [like, plan.top]);
+    }
+    if (rows.length === 0) {
+      const fts = await exec('SELECT rowid FROM acupoint_fts WHERE acupoint_fts MATCH ? LIMIT ?', [t, plan.top]);
+      if (fts.length) {
+        const ids = fts.map((r) => Number(r.rowid));
+        rows = meridian
+          ? await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE rowid IN (${placeholders(ids.length)}) AND meridian LIKE ?`, [...ids, `%${meridian}%`])
+          : await exec(`SELECT rowid, ${keys.join(',')} FROM acupoint WHERE rowid IN (${placeholders(ids.length)})`, ids);
+      }
+    }
+    for (const r of rows) {
+      hits.push({
+        chunk_id: `acupoint:${Number(r.rowid)}`,
+        source: '穴位',
+        heading: str(r, 'name'),
+        text: str(r, 'description').slice(0, 400),
+        loc: str(r, 'source_path') || 'acupoint',
+        score: 10,
+        type: 'acupoint',
+        entity_refs: JSON.stringify([{ type: 'acupoint', name: str(r, 'name') }]),
+        detail: r,
+      });
+    }
+  } else if (plan.intent === 'prescription') {
+    const keys = ['category', 'name', 'main_points', 'supplement_points', 'notes', 'explanation'];
+    let rows = await exec(`SELECT rowid, ${keys.join(',')} FROM prescription WHERE name = ? OR main_points = ?`, [t, t]);
+    if (rows.length === 0) {
+      rows = await exec(`SELECT rowid, ${keys.join(',')} FROM prescription WHERE name LIKE ? OR main_points LIKE ? LIMIT ?`, [`%${t}%`, `%${t}%`, plan.top]);
+    }
+    for (const r of rows) {
+      hits.push({
+        chunk_id: `prescription:${Number(r.rowid)}`,
+        source: '处方',
+        heading: str(r, 'name'),
+        text: (str(r, 'explanation') || str(r, 'main_points')).slice(0, 400),
+        loc: `prescription:${str(r, 'category')}:${str(r, 'name')}`,
+        score: 9,
+        type: 'prescription',
+        entity_refs: '[]',
+        detail: r,
+      });
+    }
+  } else if (plan.intent === 'tiaowen') {
+    const keys = ['rowid', 'book', 'heading', 'text', 'source_path'];
+    const like = `%${t}%`;
+    const rows = await exec(`SELECT ${keys.join(',')} FROM tiaowen WHERE book LIKE ? OR heading LIKE ? OR text LIKE ? LIMIT ?`, [like, like, like, plan.top]);
+    for (const r of rows) {
+      hits.push({
+        chunk_id: `tiaowen:${Number(r.rowid)}`,
+        source: str(r, 'book'),
+        heading: str(r, 'heading'),
+        text: str(r, 'text').slice(0, 400),
+        loc: str(r, 'source_path'),
+        score: 8,
+        type: 'tiaowen',
+        entity_refs: JSON.stringify({ book: str(r, 'book') }),
+        detail: r,
+      });
+    }
+  } else if (plan.intent === 'case') {
+    const keys = ['rowid', 'no', 'patient', 'tcm_diagnosis', 'formula_text', 'acupoint_text',
+      'treatment_principle', 'outcome', 'source_path'];
+    const terms = plan.target.split(/\s+/).filter(Boolean);
+    if (terms.length === 0) return hits;
+    const where = terms.map(() => '(patient LIKE ? OR tcm_diagnosis LIKE ?)').join(' OR ');
+    const params: BindableValue[] = terms.flatMap((term) => [`%${term}%`, `%${term}%`]);
+    params.push(plan.top);
+    const rows = await exec(`SELECT ${keys.join(',')} FROM case_ WHERE ${where} LIMIT ?`, params);
+    for (const r of rows) {
+      hits.push({
+        chunk_id: `case:${Number(r.rowid)}`,
+        source: '医案',
+        heading: `第${str(r, 'no')}例 ${str(r, 'patient')}`,
+        text: (str(r, 'formula_text') || str(r, 'acupoint_text')).slice(0, 400),
+        loc: str(r, 'source_path'),
+        score: 7,
+        type: 'case',
+        entity_refs: JSON.stringify({ case_no: Number(r.no) }),
+        detail: r,
+      });
+    }
+  }
+
+  return hits;
+}
+
+function placeholders(count: number): string {
+  return Array.from({ length: count }, () => '?').join(',');
+}
+
+async function semanticSearch(exec: DbExecutor, query: string, top: number, hints: OralHints): Promise<SearchHit[]> {
+  const { results } = await retrieve(exec, query, undefined, top);
+  try {
+    return await new FormulaMatcher(exec, hints).enhance(query, results, top);
+  } catch (err) {
+    console.warn('[Router] 口语画像增强失败，返回基线结果:', err);
+    return results;
+  }
+}
+
+export interface UnifiedSearchOptions {
+  exec?: DbExecutor;
+  hints?: OralHints;
+  typeFilter?: string;
+}
+
+/** 统一检索入口。生产默认 execQuery；测试注入 Node SQLite 执行器以保持 0-diff。 */
+export async function unifiedSearch(
+  query: string,
+  top = 8,
+  entityCache?: EntityCache,
+  options: UnifiedSearchOptions = {},
+): Promise<SearchHit[]> {
+  const exec = options.exec ?? execQuery;
+  const cache = entityCache ?? (await getEntityCache());
+  let plans = detectIntent(query, cache);
+
+  const typeFilter = options.typeFilter ?? 'all';
+  if (typeFilter && typeFilter !== 'all') {
+    plans = plans.filter((plan) => (typeFilter === 'chunk' ? plan.intent === 'semantic' : plan.intent === typeFilter));
+  }
+
+  const allHits: SearchHit[][] = [];
+  for (const plan of plans) {
+    if (plan.intent !== 'semantic') allHits.push(await searchStructured(exec, plan));
+  }
+  const semanticPlan = plans.find((p) => p.intent === 'semantic');
+  if (semanticPlan) {
+    const hints = options.hints ?? await loadOralHints();
+    allHits.push(await semanticSearch(exec, semanticPlan.target, semanticPlan.top, hints));
+  }
+  return mergeHits(allHits).slice(0, top);
+}
+
+export function mergeHits(allHits: SearchHit[][]): SearchHit[] {
+  const seen = new Map<string, SearchHit>();
+  for (const hits of allHits) {
+    for (const h of hits) {
+      const key = h.chunk_id || h.loc || h.heading;
+      const existing = seen.get(key);
+      if (!existing || h.score > existing.score) seen.set(key, h);
+    }
+  }
+  return [...seen.values()].sort((a, b) => b.score - a.score);
+}
+
+let entityCachePromise: Promise<EntityCache> | null = null;
+
+export function loadEntityCache(exec: DbExecutor = execQuery): Promise<EntityCache> {
+  if (!entityCachePromise) {
+    entityCachePromise = (async () => {
+      const [herbs, formulas, acupoints] = await Promise.all([
+        exec('SELECT name FROM herb'),
+        exec('SELECT name FROM formula'),
+        exec('SELECT name FROM acupoint'),
+      ]);
+      return {
+        herb: herbs.map((r) => str(r, 'name')),
+        formula: formulas.map((r) => str(r, 'name')),
+        acupoint: acupoints.map((r) => str(r, 'name')),
+      };
+    })();
+  }
+  return entityCachePromise;
+}
+
+export function resetEntityCache(): void {
+  entityCachePromise = null;
+}
+
+export async function getEntityCache(): Promise<EntityCache> {
+  return loadEntityCache();
+}
+
+export type { IntentRules, SearchPlan };

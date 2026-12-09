@@ -1,0 +1,25 @@
+# Python 工具链
+__pycache__/
+*.pyc
+*.log
+
+# 备份/临时产物
+*.bak
+*.tmp
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
+
+# Node / 构建产物
+node_modules/
+dist/
+dist-ssr/
+*.local
+.vite/
+
+# 编辑器 / 系统
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

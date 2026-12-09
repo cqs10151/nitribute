@@ -1,0 +1,24 @@
+sources:
+  - id: nihaixia-skill
+    repo: https://github.com/jangviktor-web/nihaixia
+    license: MulanPSL-2.0
+    commit: 8696f9e8f3d53debad089b93ae9773e114a9d542 (2026-12-04)
+    used_for: 原始素材（讲稿/医案/本草/条文）、蒸馏方法论、口语画像思路
+  - id: nihaixia-app
+    repo: https://github.com/jangviktor-web/nihaixia-app
+    license: Apache-2.0
+    commit: 8aae55edeef27d0b6864dbaee9b71f9c1302d52d (2026-12-05)
+    used_for: 结构化数据（方剂/穴位/条文/医案/口语画像）、繁简映射、条文⇄方剂双向链接
+  - id: nihaixia-ai
+    repo: https://github.com/heroims/nihaixia_ai
+    license: 见其仓库说明
+    commit: 91dbbf15c21869ebb957e1385670784cb1b3cc07 (2026-11-30)
+    used_for: 工程范式（检索链/状态机/来源展示），不复用其 LIKE 检索实现
+authorization:
+  type: non-commercial
+  confirmed_via: email
+  date: <你邮件确认的日期>
+  scope: 仅个人学习与研究，非商业分发
+note: >-
+  上游三仓库于 2026-12-09 从工作副本移除（仅保留产出物 data/kb.sqlite3 与 spec/）；
+  如需重建知识库，请按上述 repo+commit 重新克隆到原路径后运行 tools/build_kb.py。

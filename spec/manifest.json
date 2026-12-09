@@ -1,0 +1,33 @@
+{
+  "version": "1.0.0",
+  "files": {
+    "slots.json": {
+      "sha256": "0f517d100ac1d1917a5cab26678a6cc08e4f7565c5eddd4e4b2a487bc68aeae5",
+      "bytes": 11963
+    },
+    "synonyms.json": {
+      "sha256": "4d44f0129054d72fe3df3a2908d01413bac55a19478cce9121bc852eeaf327eb",
+      "bytes": 1828
+    },
+    "negation.json": {
+      "sha256": "288abef0e92b6af1da2b6c72f46fb6df2eb083bd8b0c80397b8c7d702540eacd",
+      "bytes": 430
+    },
+    "contraindications.json": {
+      "sha256": "78cf2a98c33e0eca729f205d0445628515cd8a7f590a5779f7c6e0a498fa75a8",
+      "bytes": 1454
+    },
+    "units.json": {
+      "sha256": "34c5935e526b834188a827124b77eeb27ce6aeb47f37fad0c19d3e29c73b9803",
+      "bytes": 2385
+    },
+    "prompts.json": {
+      "sha256": "3e275bde7d261fafbadd19652d972ae76f631ecd10e956e0ee5b55c986d61dc5",
+      "bytes": 4182
+    },
+    "intent.json": {
+      "sha256": "baec03d5d7cfa9cce56d07e4aa983d65563fb92b0e8503e0d55b2064d1117c30",
+      "bytes": 1182
+    }
+  }
+}
