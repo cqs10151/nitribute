@@ -141,32 +141,33 @@ async function verifyTables(tables: string[]): Promise<void> {
   }
 }
 
-async function openDatabase(dbUrl: string, tables: string[]): Promise<DbInitInfo> {
-  const started = performance.now();
-  if (hasOpfsVfs()) {
-    const OpfsDb = sqlite3!.oo1.OpfsDb;
-    if (await opfsFileExists()) {
-      try {
-        db = new OpfsDb(DB_OPFS_NAME, 'r');
-        await verifyTables(tables);
-        db.exec('PRAGMA query_only = ON');
-        return { backend: 'opfs', cached: true, bytes: 0, ms: performance.now() - started };
-      } catch (err) {
-        console.warn('[DB] OPFS 现有库校验失败，清理后重新导入:', err);
-        db?.close();
-        db = null;
-        await removeOpfsFile().catch(() => undefined);
-      }
+async function openOpfs(dbUrl: string, tables: string[], started: number): Promise<DbInitInfo> {
+  const OpfsDb = sqlite3!.oo1.OpfsDb;
+  if (await opfsFileExists()) {
+    try {
+      db = new OpfsDb(DB_OPFS_NAME, 'r');
+      await verifyTables(tables);
+      db.exec('PRAGMA query_only = ON');
+      return { backend: 'opfs', cached: true, bytes: 0, ms: performance.now() - started };
+    } catch (err) {
+      console.warn('[DB] OPFS 现有库校验失败，清理后重新导入:', err);
+      db?.close();
+      db = null;
+      await removeOpfsFile().catch(() => undefined);
     }
-    const { bytes, cached } = await loadBytes(dbUrl);
-    await OpfsDb.importDb(DB_OPFS_NAME, bytes);
-    db = new OpfsDb(DB_OPFS_NAME, 'r');
-    await verifyTables(tables);
-    db.exec('PRAGMA query_only = ON');
-    return { backend: 'opfs', cached, bytes: bytes.byteLength, ms: performance.now() - started };
   }
+  const { bytes, cached } = await loadBytes(dbUrl);
+  await OpfsDb.importDb(DB_OPFS_NAME, bytes);
+  db = new OpfsDb(DB_OPFS_NAME, 'r');
+  await verifyTables(tables);
+  db.exec('PRAGMA query_only = ON');
+  return { backend: 'opfs', cached, bytes: bytes.byteLength, ms: performance.now() - started };
+}
 
-  // 非跨源隔离环境（GitHub Pages 默认无 COOP/COEP）：IndexedDB 持久化 + 内存 SQLite。
+async function openDeserialize(dbUrl: string, tables: string[], started: number): Promise<DbInitInfo> {
+  // 非跨源隔离环境（GitHub Pages 默认无 COOP/COEP）：IndexedDB 持久化 + 只读内存 SQLite。
+  // 注意：知识库必须为 DELETE journal（非 WAL），否则 deserialize 后首次查询会
+  // 因尝试打开配套 WAL 文件而报 SQLITE_CANTOPEN。
   const { bytes, cached } = await loadBytes(dbUrl);
   db = new sqlite3!.oo1.DB(':memory:');
   const ptr = sqlite3!.wasm.allocFromTypedArray(bytes);
@@ -182,6 +183,22 @@ async function openDatabase(dbUrl: string, tables: string[]): Promise<DbInitInfo
   return { backend: 'indexeddb-memory', cached, bytes: bytes.byteLength, ms: performance.now() - started };
 }
 
+async function openDatabase(dbUrl: string, tables: string[]): Promise<DbInitInfo> {
+  const started = performance.now();
+  if (hasOpfsVfs()) {
+    // OPFS 任意环节失败（含 CANTOPEN）都整体降级到反序列化路径，不阻断启动。
+    try {
+      return await openOpfs(dbUrl, tables, started);
+    } catch (err) {
+      console.warn('[DB] OPFS 路径失败，降级为 IndexedDB+内存反序列化:', err);
+      db?.close();
+      db = null;
+      await removeOpfsFile().catch(() => undefined);
+    }
+  }
+  return openDeserialize(dbUrl, tables, started);
+}
+
 function reply(res: DbResponse): void {
   self.postMessage(res);
 }
@@ -194,8 +211,8 @@ async function handleMessage(event: MessageEvent<DbRequest>): Promise<void> {
     if (req.type === 'init') {
       if (!sqlite3) {
         sqlite3 = await sqlite3InitModule();
-        // 防止 sqlite-wasm Worker API 自行接管 onmessage。
-        sqlite3.initWorker1API();
+        // 注意：不调用 initWorker1API()——它会把 self.onmessage 替换成 sqlite3
+        // 自带的 worker1 协议分发器，接管我们自定义的 init/exec 消息协议。
       }
       if (!initialized || !db) {
         const info = await openDatabase(req.dbUrl, req.tables);
@@ -229,6 +246,7 @@ async function handleMessage(event: MessageEvent<DbRequest>): Promise<void> {
 
     reply({ id: requestId, ok: false, message: `未知请求: ${(req as { type?: string }).type}` });
   } catch (err) {
+    console.error('[DB] Worker 请求失败:', requestId, err);
     reply({
       id: requestId,
       ok: false,

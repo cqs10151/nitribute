@@ -308,6 +308,12 @@ assert fts_hits["herb_fts 黄芩"] >= 1, f"herb_fts 未命中黄芩"
 assert fts_hits["acupoint_fts 三毛"] >= 1, f"acupoint_fts 未命中三毛"
 # 压缩临时库，减少碎片与页浪费（替换到正式库后即为最终体积）
 con.execute("VACUUM")
+# WAL 模式会写进文件头并被跨端持久：WAL 库在浏览器 sqlite3_deserialize 后首次查询
+# 会尝试打开配套 WAL 文件 → SQLITE_CANTOPEN（静态托管无边车文件）。
+# 只读知识库统一用 DELETE journal，收尾前固化（同时会 checkpoint 并清除 -wal/-shm）。
+mode = con.execute("PRAGMA journal_mode=DELETE").fetchone()
+assert mode and str(mode[0]).lower() == "delete", f"journal_mode 转换失败: {mode}"
+con.commit()
 con.close()
 
 if OUT.exists():
