@@ -157,13 +157,13 @@ export async function streamChatCompletion(
       },
       body: JSON.stringify(payload),
     }, { timeoutMs, retries: options.retries ?? DEFAULT_RETRIES });
-
     if (!resp.body) throw new LLMError('响应体为空，无法流式读取', 'parse');
 
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let fullText = '';
     let buffer = '';
+    let finishReason = '';
 
     while (true) {
       const { done, value } = await reader.read();
@@ -192,6 +192,13 @@ export async function streamChatCompletion(
             fullText += delta;
             callbacks.onChunk?.(delta);
           }
+          if (data.choices?.[0]?.finish_reason) {
+            finishReason = String(data.choices[0].finish_reason);
+          }
+          // finish_reason=length 说明 max_tokens 截断，JSON 很可能残缺——记录便于诊断。
+          if (finishReason === 'length') {
+            console.warn('[LLM] finish_reason=length：输出可能被 max_tokens 截断');
+          }
         } catch (err) {
           if (err instanceof LLMError) throw err;
           // 单行 SSE 解析失败不阻断整个流。
@@ -199,6 +206,7 @@ export async function streamChatCompletion(
       }
     }
     callbacks.onDone?.(fullText);
+    if (finishReason) console.info('[LLM] finish_reason=' + finishReason);
     return fullText;
   } catch (err) {
     const error = normalizeLLMError(err);
@@ -287,13 +295,18 @@ export function normalizeLLMError(err: unknown): LLMError {
   return new LLMError(String(err), 'unknown');
 }
 
-/** 解析 AI 自证输出（容错 JSON 提取）。 */
+/** 解析 AI 自证输出（容错 JSON 提取）：支持 ```json 代码块、首尾 {...}、
+ *  以及带解释文本的混合输出；可选字段缺失时给安全默认值。 */
 export function parseVerifyOutput(text: string): VerifyOutput | null {
   const trimmed = String(text || '').trim();
-  const candidates = [trimmed, trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim()];
-  let start = trimmed.indexOf('{');
-  let end = trimmed.lastIndexOf('}');
-  if (start < 0 || end < start) return null;
+  if (!trimmed) return null;
+  // 候选 1：完整文本；候选 2：```json ... ``` 代码块内容；候选 3：去代码围栏后的文本
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates = [
+    trimmed,
+    fenced ? fenced[1].trim() : '',
+    trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim(),
+  ].filter(Boolean);
   for (const candidate of candidates) {
     try {
       return JSON.parse(candidate) as VerifyOutput;
@@ -301,11 +314,16 @@ export function parseVerifyOutput(text: string): VerifyOutput | null {
       // 继续尝试截取 JSON 片段。
     }
   }
-  try {
-    return JSON.parse(trimmed.slice(start, end + 1)) as VerifyOutput;
-  } catch {
-    return null;
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      return JSON.parse(trimmed.slice(start, end + 1)) as VerifyOutput;
+    } catch {
+      return null;
+    }
   }
+  return null;
 }
 
 /** CORS/网络错误分类提示。 */

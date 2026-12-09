@@ -57,14 +57,13 @@ function canonicalHerbMeridian(raw: string): string {
 
 /** 分类浏览：按现有 kb.sqlite3 表字段动态查询收敛的分类导航与实体列表。 */
 async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[]; items: BrowseItem[] }> {
-  const base = import.meta.env.BASE_URL || '/';
   if (type === 'formula') {
     const rows = await execQuery<{ id: string; name: string; meridian: string; category: string }>(
       'SELECT id, name, meridian, category FROM formula ORDER BY name',
     );
     const items = rows.map((r) => ({
       id: r.id, name: r.name, meta: [r.meridian, r.category].filter(Boolean).join(' · '),
-      url: `${base}entity/formula/${encodeURIComponent(r.id)}`,
+      url: `/entity/formula/${encodeURIComponent(r.id)}`,
     }));
     const cats: Record<string, number> = {};
     // 六经胶囊：meridian 首段合并计数（消除“太阳/膀胱”碎片与两个“太阳”）
@@ -95,7 +94,7 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
     const items = parsed.map((r) => ({
       id: String(r.rowid), name: r.name,
       meta: [...r.meridians, r.category].filter(Boolean).join(' · '),
-      url: `${base}entity/herb/${encodeURIComponent(r.rowid)}`,
+      url: `/entity/herb/${encodeURIComponent(r.rowid)}`,
     }));
     const cats: Record<string, number> = {};
     for (const r of parsed) {
@@ -118,7 +117,7 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
     const items = rows.map((r) => ({
       id: String(r.rowid), name: r.name,
       meta: canonicalMeridian(r.meridian || ''),
-      url: `${base}entity/acupoint/${encodeURIComponent(r.rowid)}`,
+      url: `/entity/acupoint/${encodeURIComponent(r.rowid)}`,
     }));
     const cats: Record<string, number> = {};
     for (const r of rows) {
@@ -141,7 +140,7 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
       id: String(r.rowid), name: r.heading || `第${r.no}条`,
       meta: BOOK_LABELS[r.book] || r.book,
       // 原文跳转统一查询参数形式（loc 含 / 与 #，路径参数会失配回首页）
-      url: `${base}source?loc=${encodeURIComponent(r.source_path)}`,
+      url: `/source?loc=${encodeURIComponent(r.source_path)}`,
     }));
     const cats: Record<string, number> = {};
     for (const r of rows) {
@@ -162,7 +161,7 @@ async function loadBrowse(type: string): Promise<{ categories: BrowseCategory[];
       id: String(r.rowid),
       name: `第${r.no}例 ${r.patient || ''}`,
       meta: [r.tcm_diagnosis, r.formula_text].filter(Boolean).join(' · ').slice(0, 80),
-      url: `${base}case/${encodeURIComponent(r.rowid)}`,
+      url: `/case/${encodeURIComponent(r.rowid)}`,
     }));
     return { categories: [], items };
   }

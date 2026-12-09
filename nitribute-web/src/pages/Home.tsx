@@ -47,22 +47,21 @@ export function Home() {
 
   return (
     <div className="space-y-8">
-      {/* 顶部简洁标题卡：暖米白底上的纯白大卡片 + 居中搜索 */}
-      <section className="rounded-2xl border border-[#e6e3da] bg-white p-6 shadow-sm">
+      {/* 顶部简洁标题卡：紧凑内边距，手机第一屏即可完整看到搜索框 + 六大入口 */}
+      <section className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm">
         <div className="mx-auto max-w-3xl">
-          <h1 className="mb-2 text-center text-2xl font-bold text-gray-900">致敬倪师 · 经典中医学习</h1>
-          <p className="mb-6 text-center text-gray-600">离线优先 · 六经/方剂/中药/穴位/条文/医案全库检索 · AI 辨证辅助</p>
+          <h1 className="mb-1 text-center text-2xl font-bold text-gray-900">致敬倪师 · 经典中医学习</h1>
+          <p className="mb-4 text-center text-gray-600">离线优先 · 六经/方剂/中药/穴位/条文/医案全库检索</p>
 
           <div className="relative">
             <input
               id="home-search-input"
               type="text"
               placeholder="输入症状、方名、药名、穴位、条文关键词... (支持：问药 黄芩 / 问穴 三毛 / 原文 恶寒)"
-              className="w-full rounded-xl border-2 border-[#e6e3da] bg-[#f8f7f2] px-5 py-4 pr-12 text-base placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+              className="w-full rounded-xl border-2 border-[#e6e3da] bg-[#f8f7f2] px-5 py-3.5 pr-12 text-base placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
               onKeyDown={e => {
                 if (e.key === 'Enter') handleSearch((e.target as HTMLInputElement).value);
               }}
-              autoFocus
             />
             <button
               className="absolute right-3 top-1/2 -translate-y-1/2 rounded-xl bg-primary-600 px-4 py-2 font-medium text-white shadow-sm transition-colors hover:bg-primary-700"
@@ -76,7 +75,7 @@ export function Home() {
 
       <section>
         <h2 className="mb-4 text-xl font-semibold text-gray-900">六大核心入口</h2>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {entryCards.map(({ path, label, desc, icon: Icon, tint, iconBg }) => (
             <Link
               key={path}

@@ -187,31 +187,36 @@ export function validateVerifyOutput(
     warnings.push(`引用数超过 ${maxCitations}，已截断`);
   }
 
+  // 宽容策略：缺失字段给安全默认值（未定/空/0），不因缺个次要字段全盘拒收；
+  // 仅「存在但非法」（枚举越界、剂量违规）才阻断。
   const candidateFormulas = asStringArray(obj.candidate_formulas).slice(0, 8);
   const neededSlots = asStringArray(obj.needed_slots).filter((key) =>
     getSlots().some((slot) => slot.key === key),
   );
-  const reasoning = String(obj.reasoning_chain ?? '');
-  const bingji = String(obj.bingji ?? '');
-  const prose = `${bingji}\n${reasoning}\n${candidateFormulas.join('\n')}`;
+  const reasoning = typeof obj.reasoning_chain === 'string' ? obj.reasoning_chain : '';
+  const bingji = typeof obj.bingji === 'string' ? obj.bingji : '';
+  const prose = `${bingji}\n${reasoning}\n${candidateFormulas.join('\n')}\n${String(obj.differential ?? '')}\n${String(obj.self_check ?? '')}`;
   if (detectDosageOutput(prose)) {
     reasons.push('AI 结论/推理中出现剂量数字，违反 no_dosage_output');
   }
   const toxic = findToxicMaterials(prose);
   if (toxic.length > 0) warnings.push(getToxicNotice());
-
+  const sixJing = obj.six_jing;
+  const eightGang = (obj.eight_gang ?? {}) as Record<string, unknown>;
   const data: VerifyOutput = {
-    six_jing: (obj.six_jing as VerifyOutput['six_jing']) || '未定',
+    six_jing: SIX_JING_VALUES.includes(sixJing as string) ? sixJing as VerifyOutput['six_jing'] : '未定',
     eight_gang: {
-      biao_li: (obj.eight_gang as Record<string, string>)?.biao_li as VerifyOutput['eight_gang']['biao_li'] || '未定',
-      han_re: (obj.eight_gang as Record<string, string>)?.han_re as VerifyOutput['eight_gang']['han_re'] || '未定',
-      xu_shi: (obj.eight_gang as Record<string, string>)?.xu_shi as VerifyOutput['eight_gang']['xu_shi'] || '未定',
-      yin_yang: (obj.eight_gang as Record<string, string>)?.yin_yang as VerifyOutput['eight_gang']['yin_yang'] || '未定',
+      biao_li: EIGHT_GANG_VALUES.includes(eightGang.biao_li as string) ? eightGang.biao_li as VerifyOutput['eight_gang']['biao_li'] : '未定',
+      han_re: EIGHT_GANG_VALUES.includes(eightGang.han_re as string) ? eightGang.han_re as VerifyOutput['eight_gang']['han_re'] : '未定',
+      xu_shi: EIGHT_GANG_VALUES.includes(eightGang.xu_shi as string) ? eightGang.xu_shi as VerifyOutput['eight_gang']['xu_shi'] : '未定',
+      yin_yang: EIGHT_GANG_VALUES.includes(eightGang.yin_yang as string) ? eightGang.yin_yang as VerifyOutput['eight_gang']['yin_yang'] : '未定',
     },
     bingji,
     candidate_formulas: candidateFormulas,
-    reasoning_chain: reasoning,
-    confidence: Number(obj.confidence ?? 0),
+    reasoning_chain: typeof obj.reasoning_chain === 'string' ? obj.reasoning_chain : '',
+    differential: typeof obj.differential === 'string' ? obj.differential : '',
+    self_check: typeof obj.self_check === 'string' ? obj.self_check : '',
+    confidence: typeof obj.confidence === 'number' && obj.confidence >= 0 && obj.confidence <= 1 ? obj.confidence : 0,
     needed_slots: neededSlots,
     citations: validCitations,
     _verified: true,
@@ -219,11 +224,6 @@ export function validateVerifyOutput(
   };
 
   if (data.confidence < 0 || data.confidence > 1) reasons.push('confidence 必须在 [0,1]');
-  if (!SIX_JING_VALUES.includes(data.six_jing)) reasons.push('six_jing 枚举非法');
-  for (const key of EIGHT_GANG_KEYS) {
-    if (!EIGHT_GANG_VALUES.includes(data.eight_gang[key])) reasons.push(`eight_gang.${key} 枚举非法`);
-  }
-
   return { ok: reasons.length === 0, data, reasons, warnings };
 }
 

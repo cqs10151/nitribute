@@ -13,9 +13,10 @@ export interface VerifiedCitation extends RawCitation {
   reason?: string;
 }
 
-function urlBase(): string {
-  const base = import.meta.env.BASE_URL || '/';
-  return base.endsWith('/') ? base : `${base}/`;
+/** 生成站内相对路由（禁止拼接 BASE_URL：BrowserRouter basename 已自动加前缀，
+ *  拼接会变成 /nitribute/nitribute/... 导致路由失配跳回首页）。 */
+function routeBase(): string {
+  return '/';
 }
 
 /** 核验并清洗引用；verified=false 的引用不得渲染为可跳转链接。 */
@@ -129,7 +130,7 @@ export function extractCitationsFromText(text: string): RawCitation[] {
 
 /** 生成引用跳转 URL；未匹配实体统一回退检索页，不渲染虚假条文号。 */
 export function buildCitationUrl(hit: Pick<SearchHit, 'type' | 'loc' | 'chunk_id' | 'heading'>): string {
-  const base = urlBase();
+  const base = routeBase();
   const { type, loc, chunk_id, heading } = hit;
   switch (type) {
     case 'herb':

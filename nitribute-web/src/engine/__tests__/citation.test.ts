@@ -59,4 +59,16 @@ describe('citation：AI 引用必须经白名单/数据库核验后才可跳转'
     expect(buildCitationUrl({ ...hit, type: 'herb', chunk_id: 'herb:附子' })).toBe('/entity/herb/%E9%99%84%E5%AD%90');
     expect(buildCitationUrl({ ...hit, type: 'formula', chunk_id: 'formula:guizhi-tang' })).toBe('/entity/formula/guizhi-tang');
   });
+
+  it('站内路由禁止拼接 BASE_URL（防 basename 二次前缀跳回首页）', () => {
+    const herbUrl = buildCitationUrl({ ...hit, type: 'herb', chunk_id: 'herb:1' });
+    const formulaUrl = buildCitationUrl({ ...hit, type: 'formula', chunk_id: 'formula:1' });
+    const sourceUrl = buildCitationUrl(hit);
+    expect(herbUrl.startsWith('/entity/')).toBe(true);
+    expect(formulaUrl.startsWith('/entity/')).toBe(true);
+    expect(sourceUrl.startsWith('/source?loc=')).toBe(true);
+    for (const url of [herbUrl, formulaUrl, sourceUrl]) {
+      expect(url).not.toContain('/nitribute/');
+    }
+  });
 });
