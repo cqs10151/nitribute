@@ -5,7 +5,7 @@ const base = import.meta.env.BASE_URL || '/';
 
 export function Footer() {
   return (
-    <footer className="border-t border-[#e6e3da] bg-white">
+    <footer className="no-print border-t border-[#e6e3da] bg-white">
       <div className="mx-auto max-w-5xl px-4 py-4">
         <p className="text-center text-xs leading-relaxed text-gray-500">
           致敬倪师 · 离线中医经典学习工具 · 内容仅供学习研究，不构成诊断、处方或治疗建议，不可替代执业医师面诊；身体不适请及时线下就医

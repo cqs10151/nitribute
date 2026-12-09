@@ -11,17 +11,23 @@ import {
 import { unifiedSearch, getEntityCache } from '../engine/router';
 import { loadOralHints } from '../engine/oral_match';
 import { collectDbClauseIds, validateVerifyOutput, extractJsonFromText } from '../engine/verify';
-import { findToxicMaterials, getToxicNotice, getToxicMaterials as getToxicList } from '../engine/guardrails';
+import { findToxicMaterials } from '../engine/guardrails';
 import { getSlots } from '../engine/contracts';
-import { verifyCitations, buildCitationUrl, type VerifiedCitation } from '../engine/citation';
+import { buildCitationUrl } from '../engine/citation';
 import { getLLMConfig, streamChatCompletion, hasLLMCredentials } from '../services/llm';
-import { execQuery } from '../services/db';
 import type { ConsultState, EntityCache, OralHints, SearchHit, VerifyOutput } from '../engine/types';
 import type { LLMMessage } from '../services/llm';
 import {
   CORE_SYMPTOM_CHIPS, EXTRA_SYMPTOM_CHIPS,
   cleanMarkdownText, stripDisclaimer,
 } from '../engine/format';
+import { ConsultReport, type QaTurn } from '../components/ConsultReport';
+import {
+  saveConsult, loadSavedConsults, deleteSavedConsult,
+  snapshotHits, buildConsultMarkdown, savedToMarkdownInput,
+  exportMarkdownFile, markdownExportName, copyText, formatSavedAt,
+  type SavedConsult,
+} from '../services/savedConsults';
 
 const AI_EXAMPLES = ['感冒怕冷无汗', '发烧不怕冷口渴', '寒热往来胸胁苦满', '手脚冰凉想睡觉'];
 const MAX_GUIDE_ROUNDS = 2;
@@ -49,8 +55,8 @@ function extractFormulaDirections(hits: SearchHit[]): Array<{ name: string; coun
 }
 
 export function Consult() {
-  const { warning } = useToaster();
-  const [mode, setMode] = useState<'off' | 'ai'>('off');
+  const { warning, success } = useToaster();
+  const [mode, setMode] = useState<'off' | 'ai' | 'saved'>('off');
   // 离线工作台：置顶输入 + 勾选胶囊实时检索
   const [offlineInput, setOfflineInput] = useState('');
   const [selectedChips, setSelectedChips] = useState<string[]>([]);
@@ -67,10 +73,14 @@ export function Consult() {
   const [aiEvidence, setAiEvidence] = useState<EvidencePack | null>(null);
   const [aiReply, setAiReply] = useState<{ content: string; degraded?: boolean; error?: string } | null>(null);
   const [aiData, setAiData] = useState<VerifyOutput | null>(null);
-  const [citations, setCitations] = useState<VerifiedCitation[]>([]);
   const [loading, setLoading] = useState(false);
-  const [toxicWarning, setToxicWarning] = useState('');
+
   const [moreChipsOpen, setMoreChipsOpen] = useState(false);
+  // 已保存问诊：列表 + 明细视图 + 当前结论保存状态（三者互不清空进行中对话）
+  const [savedList, setSavedList] = useState<SavedConsult[]>(() => loadSavedConsults());
+  const [activeRecord, setActiveRecord] = useState<SavedConsult | null>(null);
+  const [savedCurrentId, setSavedCurrentId] = useState<string | null>(null);
+  const [qaLog, setQaLog] = useState<QaTurn[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const entityCacheRef = useRef<EntityCache | null>(null);
@@ -117,23 +127,10 @@ export function Consult() {
     setSelectedChips((previous) => (previous.includes(chip) ? previous.filter((c) => c !== chip) : [...previous, chip]));
   };
 
-  /** AI 判断候选主推方剂是否确实含峻烈药材（仅此时温和提示）。 */
-  const candidateFormulasToxic = async (formulaNames: string[]): Promise<string[]> => {
-    const toxic = getToxicList();
-    const found: string[] = [];
-    for (const name of formulaNames.slice(0, 8)) {
-      const row = await execQuery<{ components?: string }>('SELECT components FROM formula WHERE name = ? LIMIT 1', [name]);
-      const components = row[0]?.components ?? '';
-      const hit = toxic.find((material) => components.includes(material));
-      if (hit && !found.includes(hit)) found.push(hit);
-    }
-    return found;
-  };
-
   /** AI 最终辨证：检索词 → 本地多路取证 → AI 基于真实原文自证（max_tokens 4096）。 */
   const runAiDiagnose = async (queryText: string, retrievalTerms: string[]) => {
     setLoading(true);
-    setToxicWarning('');
+    setSavedCurrentId(null); // 新一轮辨证：复位保存按钮为可保存
     const cache = entityCacheRef.current ?? (await getEntityCache());
     const hints = oralHintsRef.current ?? (await loadOralHints());
     const evidenceQuery = retrievalTerms.filter(Boolean).join(' ') || queryText;
@@ -178,14 +175,7 @@ export function Consult() {
         }
         const data = validation.data;
         setAiData(data);
-        const verifiedCitations = verifyCitations(data.citations, hits, clauseIds);
-        const toxicInCandidates = await candidateFormulasToxic(data.candidate_formulas);
-        const toxicFromUser = findToxicMaterials(queryText);
-        if (toxicInCandidates.length > 0 || toxicFromUser.length > 0) {
-          setToxicWarning(getToxicNotice());
-        }
-        setCitations(verifiedCitations);
-        setAiReply({ content: formatVerifiedReply(data, verifiedCitations.filter((citation) => citation.verified)) });
+        setAiReply({ content: formatVerifiedReply(data, data.citations) });
       } else if (fullText.trim().length > 30) {
         // 关键兜底：AI 已生成有效文本但 JSON 不可解析 → 完整渲染原文分析 + 证据卡，不丢弃。
         setAiReply({
@@ -213,7 +203,8 @@ export function Consult() {
   /** AI 引导追问（限 MAX_GUIDE_ROUNDS 轮，max_tokens 1200）。 */
   const runAiGuide = async (userText: string) => {
     setLoading(true);
-    setToxicWarning('');
+    setSavedCurrentId(null); // 追加新追问：复位保存按钮为可保存
+    setQaLog((previous) => [...previous, { role: 'question', text: userText.trim().slice(0, 120) }]);
     const config = getLLMConfig();
     if (!hasLLMCredentials(config)) {
       await runOfflineSearch([userText], '');
@@ -268,6 +259,7 @@ export function Consult() {
       .join('；');
     const nextState = applyUserTurn(state, composed || '补充信息已足够，请直接辨证');
     setState(nextState);
+    setQaLog((previous) => [...previous, { role: 'answer', text: (composed || '补充信息已足够，请直接辨证').slice(0, 120) }]);
     setGuideQuestions(null);
     setGuideNote('');
     setGuideSelections({});
@@ -301,17 +293,80 @@ export function Consult() {
     setAiReply(null);
     setAiData(null);
     setAiEvidence(null);
-    setCitations([]);
     setOffline(null);
     setSelectedChips([]);
     setOfflineInput('');
-    setToxicWarning('');
     setMoreChipsOpen(false);
+    setSavedCurrentId(null);
+    setActiveRecord(null);
+    setQaLog([]);
   };
 
-  const switchMode = (next: 'off' | 'ai') => {
+  const switchMode = (next: 'off' | 'ai' | 'saved') => {
+    if (next === mode) return;
+    // 「已保存」仅切换视图，不扰动进行中的离线检索 / AI 对话（状态隔离不丢失）；
+    // 从「已保存」切回时也保留原工作台状态。
+    if (next === 'saved' || mode === 'saved') {
+      setMode(next);
+      if (next === 'saved') setActiveRecord(null);
+      return;
+    }
     setMode(next);
     handleRestart();
+  };
+
+  const currentSymptoms = Object.values(state.slots)
+    .filter((slot) => slot.value_id !== 'chief')
+    .map((slot) => slot.label);
+  const currentHits = snapshotHits(aiEvidence?.hits ?? []);
+
+  /** 保存当前 AI 辨证结论到 localStorage（nitribute_saved_consults）。 */
+  const handleSave = () => {
+    if (!aiData && !aiReply?.content) return;
+    const record = saveConsult({
+      chief: state.chief || aiEvidence?.query || '（未填写主诉）',
+      symptoms: currentSymptoms,
+      qaHistory: qaLog,
+      verifyOutput: aiData,
+      rawMarkdown: aiData ? null : stripDisclaimer(aiReply?.content ?? ''),
+      hits: currentHits,
+    });
+    if (record) {
+      setSavedCurrentId(record.id);
+      setSavedList(loadSavedConsults());
+      success('问诊记录已保存');
+    } else {
+      warning('保存失败：本地存储不可用或已满');
+    }
+  };
+
+  /** 导出 Markdown / 复制文本（AI 实时结论与已保存明细共用同一模板）。 */
+  const exportLiveMarkdown = () => {
+    exportMarkdownFile(
+      markdownExportName(new Date()),
+      buildConsultMarkdown({
+        chief: state.chief || aiEvidence?.query || '（未填写主诉）',
+        symptoms: currentSymptoms,
+        qaHistory: qaLog,
+        data: aiData,
+        rawMarkdown: aiData ? null : stripDisclaimer(aiReply?.content ?? ''),
+        hits: currentHits,
+        generatedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+      }),
+    );
+  };
+
+  const handleCopy = async (text: string) => {
+    if (await copyText(text)) success('已复制到剪贴板');
+    else warning('复制失败，请手动选择文本复制');
+  };
+
+  const handleDeleteSaved = (id: string) => {
+    if (!window.confirm('确定删除这条问诊记录？此操作不可恢复。')) return;
+    const remaining = deleteSavedConsult(id);
+    setSavedList(remaining);
+    if (activeRecord?.id === id) setActiveRecord(null);
+    success('已删除该问诊记录');
   };
 
   const llmConfig = getLLMConfig();
@@ -321,8 +376,8 @@ export function Consult() {
 
   return (
     <div className="space-y-4">
-      {/* 模式切换胶囊 */}
-      <div className="flex flex-wrap items-center gap-3 p-3 rounded-2xl border border-[#e6e3da] bg-white">
+      {/* 模式切换胶囊（no-print：导出 PDF 时隐藏交互层） */}
+      <div className="no-print flex flex-wrap items-center gap-3 p-3 rounded-2xl border border-[#e6e3da] bg-white">
         <div className="inline-flex rounded-full border border-[#e5e3da] bg-[#f0efe9] p-1">
           <button
             onClick={() => switchMode('off')}
@@ -336,14 +391,95 @@ export function Consult() {
           >
             AI 辨证
           </button>
+          <button
+            onClick={() => switchMode('saved')}
+            className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${mode === 'saved' ? 'bg-white text-primary-700 shadow-sm' : 'text-gray-600'}`}
+          >
+            已保存 ({savedList.length})
+          </button>
         </div>
         <span className="text-xs text-gray-500">
-          {mode === 'off' ? '现代症状速查工作台' : 'AI 主动引导 · 本地真实原文取证 · 同症异方鉴别'}
+          {mode === 'off' ? '现代症状速查工作台' : mode === 'ai' ? 'AI 主动引导 · 本地真实原文取证 · 同症异方鉴别' : '本地存档的辨证记录'}
         </span>
         <div className="flex-1" />
         {!onlineReady && mode === 'ai' && <span className="badge-warning">未配置 LLM，将降级为离线检索</span>}
         {(offline || aiStage !== 'initial') && <button onClick={handleRestart} className="btn-secondary">开始新问诊</button>}
       </div>
+
+      {/* ============ 已保存问诊：列表与明细（查看不清空进行中对话） ============ */}
+      {mode === 'saved' && (
+        <div className="space-y-4">
+          {activeRecord ? (
+            <div className="space-y-4">
+              {/* 明细操作栏：返回 / 导出 PDF / 导出 MD / 复制文本（打印时隐藏） */}
+              <div className="no-print flex flex-wrap items-center gap-2">
+                <button onClick={() => setActiveRecord(null)} className="btn-secondary text-sm">← 返回已保存列表</button>
+                <span className="text-xs text-gray-500">保存于 {formatSavedAt(activeRecord.savedAt)}</span>
+                <div className="flex-1" />
+                <button onClick={() => window.print()} className="btn-secondary text-sm">导出 PDF</button>
+                <button
+                  onClick={() => exportMarkdownFile(markdownExportName(activeRecord.savedAt), buildConsultMarkdown(savedToMarkdownInput(activeRecord)))}
+                  className="btn-secondary text-sm"
+                >
+                  导出 MD
+                </button>
+                <button
+                  onClick={() => void handleCopy(buildConsultMarkdown(savedToMarkdownInput(activeRecord)))}
+                  className="btn-ghost text-sm"
+                >
+                  复制文本
+                </button>
+              </div>
+              <ConsultReport
+                chief={activeRecord.chief}
+                symptoms={activeRecord.symptoms}
+                qaHistory={activeRecord.qaHistory}
+                data={activeRecord.verifyOutput}
+                rawMarkdown={activeRecord.rawMarkdown}
+                hits={activeRecord.hits}
+                generatedAt={formatSavedAt(activeRecord.savedAt)}
+              />
+            </div>
+          ) : savedList.length === 0 ? (
+            <p className="rounded-2xl border border-[#e6e3da] bg-white py-12 text-center text-sm text-gray-500">
+              还没有已保存的问诊记录。在 AI 辨证得出结论后点击「保存此问诊」即可存档。
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {savedList.map((record) => (
+                <section key={record.id} className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-gray-500">{formatSavedAt(record.savedAt)}</div>
+                    <span className="badge-primary">{record.verifyOutput?.six_jing || '未定'}</span>
+                  </div>
+                  <div className="mt-1 text-sm font-semibold text-gray-900">{record.chief}</div>
+                  {record.verifyOutput?.candidate_formulas.length ? (
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {record.verifyOutput.candidate_formulas.map((name) => (
+                        <Link key={name} to={`/entity/formula/${encodeURIComponent(name)}`} className="rounded-full bg-white px-2 py-0.5 text-xs text-primary-700 border border-primary-200 hover:bg-primary-100">
+                          {name}
+                        </Link>
+                      ))}
+                    </div>
+                  ) : null}
+                  <div className="mt-3 flex flex-wrap gap-2 no-print">
+                    <button onClick={() => setActiveRecord(record)} className="btn-primary text-sm">查看详情</button>
+                    <button
+                      onClick={() => exportMarkdownFile(markdownExportName(record.savedAt), buildConsultMarkdown(savedToMarkdownInput(record)))}
+                      className="btn-secondary text-sm"
+                    >
+                      导出
+                    </button>
+                    <button onClick={() => handleDeleteSaved(record.id)} className="btn-ghost text-sm text-red-600">
+                      删除
+                    </button>
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ============ 离线检索工作台：输入置顶、永不锁死 ============ */}
       {mode === 'off' && (
@@ -588,155 +724,78 @@ export function Consult() {
                 </div>
               )}
 
-              {/* 全宽现代分栏报告：桌面 lg:grid-cols-12，左 8 核心 / 右 4 证据 */}
-              <div className="grid gap-4 lg:grid-cols-12">
-                <div className="space-y-4 lg:col-span-8">
-                  {aiData && (
-                    <>
-                  {/* 1. 核心定位卡（结构化数据直接渲染，不再正则反解纯文本） */}
-                  <section className="rounded-2xl border border-primary-200 bg-primary-50 p-4">
-                    <div className="text-sm font-semibold text-primary-800 mb-2">核心定位</div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-sm text-gray-800">
-                      <span>六经：<strong>{aiData.six_jing}</strong></span>
-                      <span className="rounded-full bg-white px-2 py-0.5 text-xs text-primary-700 border border-primary-100">
-                        表里={aiData.eight_gang.biao_li} · 寒热={aiData.eight_gang.han_re} · 虚实={aiData.eight_gang.xu_shi} · 阴阳={aiData.eight_gang.yin_yang}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-sm text-gray-700">病机：{aiData.bingji || '未定'}</div>
-                    {aiData.candidate_formulas.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1.5">
-                        {aiData.candidate_formulas.map((name) => (
-                          <Link key={name} to={`/entity/formula/${encodeURIComponent(name)}`} className="rounded-full bg-white px-2.5 py-0.5 text-xs font-medium text-primary-700 border border-primary-200 hover:bg-primary-100">
-                            {name}
-                          </Link>
-                        ))}
-                      </div>
-                    )}
-                    {aiData.reasoning_chain && (
-                      <div className="mt-2 border-t border-primary-100 pt-1 text-xs text-gray-500">
-                        辨证思路：{aiData.reasoning_chain.length > 80 ? `${aiData.reasoning_chain.slice(0, 80)}…` : aiData.reasoning_chain}
-                      </div>
-                    )}
-                  </section>
-
-                  {/* 2. 同症异方对比鉴别卡：紧凑对比列表，一眼扫清区别 */}
-                  {(aiData.differential ?? []).length > 0 && (
-                    <section className="rounded-2xl border border-[#e6e3da] bg-white p-4">
-                      <div className="text-sm font-semibold text-gray-900 mb-2">同症异方对比鉴别</div>
-                      <div className="space-y-2">
-                        {(aiData.differential ?? []).map((entry, index) => (
-                          <div key={index} className="flex gap-2 rounded-xl bg-[#f8f7f2] p-2.5">
-                            <span className="shrink-0 rounded-lg bg-white px-2 py-0.5 text-xs font-semibold text-primary-800 border border-primary-100">
-                              {entry.formula || `对比 ${index + 1}`}
-                            </span>
-                            <div className="text-sm leading-relaxed text-gray-700">
-                              {entry.diff_point}
-                              {entry.switch_condition ? <span className="mt-0.5 block text-xs text-gray-500">转方：{entry.switch_condition}</span> : null}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-                  )}
-
-                  {/* 3. 自我审视与禁忌边界卡：3 条短要点 */}
-                  {(aiData.self_check ?? []).length > 0 && (
-                    <section className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
-                      <div className="text-sm font-semibold text-amber-800 mb-2">自我审视与禁忌边界</div>
-                      <ul className="space-y-1.5">
-                        {(aiData.self_check ?? []).map((item, index) => (
-                          <li key={index} className="flex gap-2 text-sm leading-relaxed text-amber-900">
-                            <span className="shrink-0">·</span>
-                            <span>{item}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </section>
-                  )}
-                    </>
-                  )}
-
-                  {/* 纯文本降级：仅当 JSON 解析/校验失败（无结构化数据）时才渲染 Markdown 全文；
-                      结构化卡片成功渲染时绝不重复渲染纯文本版。免责声明统一在页脚一处。 */}
-                  {!aiData && (
-                    <section className="rounded-2xl border border-[#e6e3da] bg-white p-4">
-                      <div className="text-sm font-semibold text-gray-900 mb-2">{aiReply.degraded ? 'AI 辨证分析' : '检索分析'}</div>
-                      <Markdown text={stripDisclaimer(aiReply.content)} />
-                    </section>
-                  )}
-
-                  {/* 5. 底部：继续补充折叠输入 */}
-                  <details className="rounded-2xl border border-[#e6e3da] bg-white p-4">
-                    <summary className="cursor-pointer text-sm font-semibold text-gray-900">继续补充症状追问</summary>
-                    <div className="mt-3 flex gap-2">
-                      <input
-                        id="ai-continue-input"
-                        placeholder="补充症状后继续追问..."
-                        className="input flex-1 text-sm"
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            const value = (e.target as HTMLInputElement).value;
-                            setState((previous) => applyUserTurn(previous, value));
-                            void runAiGuide(value || '请继续补充症状');
-                          }
-                        }}
-                      />
-                      <button
-                        onClick={() => {
-                          const input = document.querySelector<HTMLInputElement>('#ai-continue-input');
-                          const value = input?.value ?? '';
-                          setState((previous) => applyUserTurn(previous, value));
-                          void runAiGuide(value || '请继续补充症状');
-                        }}
-                        className="btn-secondary text-sm"
-                      >
-                        继续
-                      </button>
-                    </div>
-                  </details>
-                </div>
-
-                {/* 4. 右侧：可核验原文证据栏（每条单独成卡，点击直达前后文） */}
-                <div className="space-y-3 lg:col-span-4">
-                  <div className="text-sm font-semibold text-gray-900">原文证据</div>
-                  {(aiEvidence?.hits ?? []).slice(0, 6).map((hit, index) => (
-                    <Link
-                      key={hit.chunk_id || index}
-                      to={buildCitationUrl(hit)}
-                      className="block rounded-2xl border border-[#eef2e6] bg-[#f8f7f2] p-3 transition-colors hover:border-primary-200"
-                    >
-                      <div className="text-xs text-gray-500">{hit.source} · {hit.heading}</div>
-                      <div className="mt-1 text-sm text-gray-700 line-clamp-2">{cleanMarkdownText(hit.text, 100)}</div>
-                    </Link>
-                  ))}
-                  {(() => {
-                    const verified = citations.filter((citation) => citation.verified);
-                    return (
-                      <>
-                        {verified.length > 0 && (
-                          <details className="rounded-2xl border border-[#e6e3da] bg-white p-3">
-                            <summary className="cursor-pointer text-xs text-gray-600">可核验引用 ({verified.length})</summary>
-                            <div className="mt-2 space-y-1 text-xs text-gray-600">
-                              {verified.map((citation, index) => (
-                                <div key={index} className="rounded bg-white/50 p-2">
-                                  {citation.quote || citation.chunk_id}
-                                </div>
-                              ))}
-                            </div>
-                          </details>
-                        )}
-                        {/* 消除自相矛盾：结构化辨证成功时不再渲染“本地证据不足”，
-                            无引用仅以中性提示说明，证据卡始终完整展示。 */}
-                        {aiData && verified.length === 0 && (
-                          <div className="rounded-2xl border border-[#e6e3da] bg-white p-3 text-xs leading-relaxed text-gray-500">
-                            AI 未提供可核验引用；上方原文证据卡均可点击查看前后文。
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
+              {/* 报告操作栏：保存 / 导出 PDF / 导出 MD / 复制文本（no-print：导出时隐藏） */}
+              <div className="no-print flex flex-wrap items-center gap-2">
+                {!savedCurrentId ? (
+                  <button
+                    onClick={() => handleSave()}
+                    className="btn-primary text-sm"
+                    disabled={!aiData && !aiReply.content}
+                  >
+                    保存此问诊
+                  </button>
+                ) : (
+                  <button disabled className="btn-secondary text-sm">已保存 ✓</button>
+                )}
+                <button onClick={() => window.print()} className="btn-secondary text-sm">导出 PDF</button>
+                <button onClick={exportLiveMarkdown} className="btn-secondary text-sm">导出 MD</button>
+                <button
+                  onClick={() => void handleCopy(buildConsultMarkdown({
+                    chief: state.chief || aiEvidence?.query || '（未填写主诉）',
+                    symptoms: currentSymptoms,
+                    qaHistory: qaLog,
+                    data: aiData,
+                    rawMarkdown: aiData ? null : stripDisclaimer(aiReply.content),
+                    hits: currentHits,
+                    generatedAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+                  }))}
+                  className="btn-ghost text-sm"
+                >
+                  复制文本
+                </button>
               </div>
+
+              {/* 统一报告结构（与「已保存」明细完全一致）：打印抬头 + 主诉四诊摘要 + 核心定位
+                  + 同症异方对比鉴别 + 自我审视 + 可点击原文证据 */}
+              <ConsultReport
+                chief={state.chief || aiEvidence?.query || ''}
+                symptoms={currentSymptoms}
+                qaHistory={qaLog}
+                data={aiData}
+                rawMarkdown={aiData ? null : stripDisclaimer(aiReply.content)}
+                hits={currentHits}
+                generatedAt={new Date().toLocaleString('zh-CN', { hour12: false })}
+              />
+
+              {/* 继续补充折叠输入（仅屏幕交互，导出 PDF 时隐藏） */}
+              <details className="no-print rounded-2xl border border-[#e6e3da] bg-white p-4">
+                <summary className="cursor-pointer text-sm font-semibold text-gray-900">继续补充症状追问</summary>
+                <div className="mt-3 flex gap-2">
+                  <input
+                    id="ai-continue-input"
+                    placeholder="补充症状后继续追问..."
+                    className="input flex-1 text-sm"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const value = (e.target as HTMLInputElement).value;
+                        setState((previous) => applyUserTurn(previous, value));
+                        void runAiGuide(value || '请继续补充症状');
+                      }
+                    }}
+                  />
+                  <button
+                    onClick={() => {
+                      const input = document.querySelector<HTMLInputElement>('#ai-continue-input');
+                      const value = input?.value ?? '';
+                      setState((previous) => applyUserTurn(previous, value));
+                      void runAiGuide(value || '请继续补充症状');
+                    }}
+                    className="btn-secondary text-sm"
+                  >
+                    继续
+                  </button>
+                </div>
+              </details>
             </div>
           )}
         </div>

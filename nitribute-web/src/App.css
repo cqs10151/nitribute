@@ -79,6 +79,10 @@
   .safe-area-inset-top {
     padding-top: env(safe-area-inset-top);
   }
+  /* 屏幕隐藏、打印显示（导出 PDF 专属抬头/页脚） */
+  .print-only {
+    display: none;
+  }
 }
 
 /* 动画（纯 keyframes，不涉及布局覆盖） */
@@ -98,8 +102,45 @@
   animation: slideUp 0.3s ease-out;
 }
 
-/* 打印样式 */
+/* 打印样式（导出 PDF）：隐藏交互层、取消吸顶与阴影、避免卡片被硬切断 */
 @media print {
-  .no-print { display: none !important; }
-  .print-only { display: block !important; }
+  @page {
+    margin: 14mm;
+  }
+  body {
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  /* 顶栏/页脚/胶囊栏/操作按钮/追问输入区全部隐藏 */
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  /* 取消 sticky/fixed 定位与外层阴影边框 */
+  header,
+  footer,
+  .sticky,
+  .fixed {
+    position: static !important;
+  }
+  * {
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  section,
+  article,
+  .rounded-2xl,
+  .card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  a {
+    text-decoration: none;
+    color: #374151 !important;
+  }
+  .space-y-4 > * + * {
+    margin-top: 8px !important;
+  }
 }

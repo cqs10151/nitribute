@@ -1,4 +1,4 @@
-// 首页：六大入口 + 全局搜索 + 近期历史
+// 首页：六大入口 + 全局搜索 + 近期历史（首屏一屏完整展示，无需滚动）
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
@@ -46,59 +46,57 @@ export function Home() {
   };
 
   return (
-    <div className="space-y-8">
-      {/* 顶部简洁标题卡：紧凑内边距，手机第一屏即可完整看到搜索框 + 六大入口 */}
-      <section className="rounded-2xl border border-[#e6e3da] bg-white p-4 shadow-sm">
-        <div className="mx-auto max-w-3xl">
-          <h1 className="mb-1 text-center text-2xl font-bold text-gray-900">致敬倪师 · 经典中医学习</h1>
-          <p className="mb-4 text-center text-gray-600">离线优先 · 六经/方剂/中药/穴位/条文/医案全库检索</p>
+    <div className="space-y-4">
+      {/* 顶部搜索卡：紧凑内边距，桌面 125% 缩放与手机屏一屏完整展示 搜索框 + 六大入口 */}
+      <section className="rounded-2xl border border-[#e6e3da] bg-white p-3 shadow-sm">
+        <h1 className="mb-1 text-center text-xl font-bold text-gray-900">致敬倪师 · 经典中医学习</h1>
+        <p className="mb-2 text-center text-xs text-gray-500">离线优先 · 六经/方剂/中药/穴位/条文/医案全库检索</p>
 
-          <div className="relative">
-            <input
-              id="home-search-input"
-              type="text"
-              placeholder="输入症状、方名、药名、穴位、条文关键词... (支持：问药 黄芩 / 问穴 三毛 / 原文 恶寒)"
-              className="w-full rounded-xl border-2 border-[#e6e3da] bg-[#f8f7f2] px-5 py-3.5 pr-12 text-base placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
-              onKeyDown={e => {
-                if (e.key === 'Enter') handleSearch((e.target as HTMLInputElement).value);
-              }}
-            />
-            <button
-              className="absolute right-3 top-1/2 -translate-y-1/2 rounded-xl bg-primary-600 px-4 py-2 font-medium text-white shadow-sm transition-colors hover:bg-primary-700"
-              onClick={() => handleSearch((document.getElementById('home-search-input') as HTMLInputElement | null)?.value || '')}
-            >
-              搜索
-            </button>
-          </div>
+        <div className="relative">
+          <input
+            id="home-search-input"
+            type="text"
+            placeholder="输入症状、方名、药名、穴位、条文关键词... (支持：问药 黄芩 / 问穴 三毛 / 原文 恶寒)"
+            className="w-full rounded-xl border-2 border-[#e6e3da] bg-[#f8f7f2] px-4 py-2.5 pr-12 text-sm placeholder:text-gray-400 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-100"
+            onKeyDown={e => {
+              if (e.key === 'Enter') handleSearch((e.target as HTMLInputElement).value);
+            }}
+          />
+          <button
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-xl bg-primary-600 px-3.5 py-1.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-primary-700"
+            onClick={() => handleSearch((document.getElementById('home-search-input') as HTMLInputElement | null)?.value || '')}
+          >
+            搜索
+          </button>
         </div>
       </section>
 
-      <section>
-        <h2 className="mb-4 text-xl font-semibold text-gray-900">六大核心入口</h2>
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {entryCards.map(({ path, label, desc, icon: Icon, tint, iconBg }) => (
-            <Link
-              key={path}
-              to={path}
-              className="group relative flex flex-col rounded-2xl border border-[#e6e3da] bg-white p-6 shadow-sm transition-all duration-300 hover:shadow-lg"
-            >
-              <div className={`mb-4 flex h-12 w-12 items-center justify-center rounded-2xl ${tint}`}>
-                <Icon className={`h-6 w-6 ${iconBg} text-white`} aria-hidden="true" />
-              </div>
-              <h3 className="mb-1 font-semibold text-gray-900">{label}</h3>
-              <p className="flex-1 text-sm text-gray-600">{desc}</p>
-              <span className="mt-4 inline-block text-sm font-medium text-primary-700 group-hover:underline">进入 →</span>
-            </Link>
-          ))}
-        </div>
-      </section>
+      {/* 六大入口：紧凑卡片，图标与标题同排，去掉底部单独占行的「进入 →」（整卡可点） */}
+      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        {entryCards.map(({ path, label, desc, icon: Icon, tint, iconBg }) => (
+          <Link
+            key={path}
+            to={path}
+            className="group flex items-center gap-3 rounded-2xl border border-[#e6e3da] bg-white p-3.5 shadow-sm transition-all duration-300 hover:shadow-md"
+          >
+            <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${tint}`}>
+              <Icon className={`h-5 w-5 ${iconBg} text-white`} aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-semibold text-gray-900">{label}</h3>
+              <p className="text-xs leading-snug text-gray-500">{desc}</p>
+            </div>
+            <span className="ml-auto shrink-0 text-xs text-primary-700 opacity-0 transition-opacity group-hover:opacity-100">→</span>
+          </Link>
+        ))}
+      </div>
 
       {recentSearches.length > 0 && (
         <section>
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-xl font-semibold text-gray-900">近期搜索</h2>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="text-base font-semibold text-gray-900">近期搜索</h2>
             <button
-              className="text-sm text-gray-500 hover:text-primary-600"
+              className="text-xs text-gray-500 hover:text-primary-600"
               onClick={() => {
                 localStorage.removeItem('recentSearches');
                 setRecentSearches([]);
@@ -109,7 +107,7 @@ export function Home() {
           </div>
           <div className="flex flex-wrap gap-2">
             {recentSearches.map((q, i) => (
-              <Link key={i} to={`/search?q=${encodeURIComponent(q)}`} className="rounded-full bg-[#f0efe9] px-3 py-1.5 text-sm text-gray-700 transition-colors hover:bg-primary-100 hover:text-primary-700">
+              <Link key={i} to={`/search?q=${encodeURIComponent(q)}`} className="rounded-full bg-[#f0efe9] px-3 py-1 text-xs text-gray-700 transition-colors hover:bg-primary-100 hover:text-primary-700">
                 {q}
               </Link>
             ))}
@@ -117,9 +115,9 @@ export function Home() {
         </section>
       )}
 
-      <section className="rounded-2xl bg-primary-50 p-6 text-center">
-        <p className="text-gray-700">数据来源：倪海厦讲稿/医案/本草/针灸、《黄帝内经》《伤寒论》《金匮要略》《神农本草经》</p>
-        <p className="text-sm text-gray-500">仅供学习研究参考，不构成医疗建议 · <Link to="/settings" className="underline hover:text-primary-700">API 设置</Link> · <a href={`${import.meta.env.BASE_URL || '/'}SOURCES.yaml`} className="underline hover:text-primary-700">授权声明</a></p>
+      <section className="rounded-2xl bg-primary-50 p-4 text-center">
+        <p className="text-xs text-gray-700">数据来源：倪海厦讲稿/医案/本草/针灸、《黄帝内经》《伤寒论》《金匮要略》《神农本草经》</p>
+        <p className="text-xs text-gray-500">仅供学习研究参考，不构成医疗建议 · <Link to="/settings" className="underline hover:text-primary-700">API 设置</Link> · <a href={`${import.meta.env.BASE_URL || '/'}SOURCES.yaml`} className="underline hover:text-primary-700">授权声明</a></p>
       </section>
     </div>
   );

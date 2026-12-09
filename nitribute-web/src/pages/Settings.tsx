@@ -189,7 +189,7 @@ export function Settings() {
         <div className="flex gap-3">
           <button onClick={clearCache} className="btn-danger">清除所有本地数据</button>
         </div>
-        <p className="mt-2 text-xs text-gray-500">包括：历史记录、收藏夹、LLM 配置、Worker 设置。OPFS/IndexedDB 中的 SQLite 知识库不会被删除。</p>
+        <p className="mt-2 text-xs text-gray-500">包括：历史记录、收藏夹、LLM 配置、Worker 设置、已保存问诊记录（nitribute_saved_consults）。OPFS/IndexedDB 中的 SQLite 知识库不会被删除。</p>
       </section>
 
       <section className="rounded-2xl border border-[#e6e3da] bg-white p-6 shadow-sm">
